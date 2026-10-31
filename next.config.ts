@@ -4,6 +4,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // 走查脚本（.qoder/walk_*.py）用独立 distDir 并行起 dev，不与手动 dev 抢 .next
+  distDir: process.env.NEXT_DIST_DIR || undefined,
   // 仅打包时静态导出（Tauri 壳可直接加载 out/），避免改变 pnpm start 的本地用法
   output: process.env.NEXT_EXPORT === "1" ? "export" : undefined,
   images: { unoptimized: process.env.NEXT_EXPORT === "1" },

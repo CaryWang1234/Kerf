@@ -1,5 +1,9 @@
 import type {
   DefaultModel,
+  FetchModelResult,
+  GenerateBomResult,
+  SaveHistoryResult,
+  SearchModelsResult,
   SidecarHealth,
   SidecarParamDef,
   SidecarRenderResult,
@@ -91,4 +95,74 @@ export function renderModel(input: {
       with_images: input.withImages ?? false,
     }),
   });
+}
+
+export function searchModels(input: {
+  query: string;
+  sources?: string[];
+  limit?: number;
+}): Promise<SearchModelsResult> {
+  const params = new URLSearchParams({ q: input.query });
+  if (input.sources?.length) params.set("sources", input.sources.join(","));
+  if (input.limit) params.set("limit", String(input.limit));
+  return request<SearchModelsResult>(`/api/models/search?${params.toString()}`, { method: "GET" }, 20_000);
+}
+
+export function fetchModel(input: {
+  source: string;
+  id: string;
+  kind?: string;
+}): Promise<FetchModelResult> {
+  return request<FetchModelResult>("/api/models/fetch", {
+    method: "POST",
+    body: JSON.stringify({ source: input.source, id: input.id, kind: input.kind ?? "model" }),
+  });
+}
+
+export function generateBom(input: {
+  parts: { name: string; qty: number }[];
+  purchased: { name: string; qty: number }[];
+  includePurchased?: boolean;
+}): Promise<GenerateBomResult> {
+  return request<GenerateBomResult>("/api/bom", {
+    method: "POST",
+    body: JSON.stringify({
+      parts: input.parts,
+      purchased: input.purchased,
+      includePurchased: input.includePurchased ?? true,
+    }),
+  });
+}
+
+export function saveHistory(input: { name: string; source: string }): Promise<SaveHistoryResult> {
+  return request<SaveHistoryResult>("/api/history", {
+    method: "POST",
+    body: JSON.stringify({ name: input.name, source: input.source }),
+  });
+}
+
+/** 导出走原生 fetch：返回的是文件流而非 JSON，直接触发浏览器下载 */
+export async function downloadBomExport(input: {
+  format: "csv" | "xlsx";
+  rows: { no: number; name: string; kind: string; qty: number }[];
+  title: string;
+}): Promise<void> {
+  const response = await fetch(`${SIDECAR_URL}/api/bom/export`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    throw new SidecarError(`sidecar 返回 HTTP ${response.status}`, `检查 ${SIDECAR_LABEL}`);
+  }
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const match = /filename\*=UTF-8''([^;]+)/.exec(disposition);
+  const filename = match ? decodeURIComponent(match[1]) : `bom.${input.format}`;
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
 }

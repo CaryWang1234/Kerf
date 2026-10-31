@@ -7,8 +7,11 @@ from plate import BED_SIZE_MM, KernelError, nest, summarize_plate, wire_items
 from printers import bambu as bambu_printer
 from printers import moonraker as moonraker_printer
 from tools import extract_params as params_tool
+from tools import generate_bom as bom_tool
 from tools import lookup_fastener as fastener_tool
 from tools import render_model as render_tool
+
+import search as search_module
 
 from ai import store
 
@@ -26,6 +29,8 @@ TOOL_META = {
     "set_scad_source": {"label": "改写源码", "group": "model"},
     "inspect_model": {"label": "检查可打印性", "group": "read"},
     "lookup_fastener": {"label": "查询标准件", "group": "read"},
+    "search_models": {"label": "搜索模型", "group": "read"},
+    "generate_bom": {"label": "生成 BOM", "group": "print"},
     "plan_plate": {"label": "一键排盘", "group": "print"},
     "printer_status": {"label": "读取打印机", "group": "read"},
     "todo_manage": {"label": "更新任务清单", "group": "todo"},
@@ -91,6 +96,26 @@ TOOL_SPECS = [
             "spec": {"type": "string", "description": "规格，如 M3x8 或 M3"},
         },
         ["family", "spec"],
+    ),
+    _function(
+        "search_models",
+        "搜索模型：本地标准件库/历史项目 + Printables/Thingiverse/MakerWorld。外部源未配置令牌会返回 notice，不要假装搜过。",
+        {
+            "query": {"type": "string", "description": "搜索词，如 M3 沉头螺丝 或 phone stand"},
+            "sources": {"type": "string", "description": "逗号分隔来源 id（fasteners,history,printables,thingiverse,makerworld），缺省全部"},
+            "limit": {"type": "integer", "description": "最多返回条数，默认 12"},
+        },
+        ["query"],
+    ),
+    _function(
+        "generate_bom",
+        "从渲染 bomItems 与装配实例生成 BOM 行，分需打印/需采购。数量全部来自确定性计算，禁止估算。",
+        {
+            "parts": {"type": "array", "description": "需打印项 [{name, qty}]，来自最近渲染的 bomItems"},
+            "purchased": {"type": "array", "description": "需采购项 [{name, qty}]，来自 bom() 宏回显"},
+            "includePurchased": {"type": "boolean", "description": "是否包含需采购项，默认 true"},
+        },
+        ["parts", "purchased"],
     ),
     _function(
         "plan_plate",
@@ -185,6 +210,7 @@ class ToolRunner:
             "volumeCm3": report["volumeCm3"],
             "issues": report["issues"],
             "durationMs": result["durationMs"],
+            "bomItems": result.get("bomItems", []),
         }
         self.workspace["render"] = {"ok": True, **summary}
         self.workspace["meshVersion"] = int(self.workspace.get("meshVersion", 0)) + 1
@@ -350,6 +376,27 @@ class ToolRunner:
             "hint": "kind 只能是 bambu 或 moonraker",
         }
 
+    def search_models(self, query: str, sources: str | None = None, limit: int = 12) -> dict:
+        wanted = [s.strip() for s in (sources or "").split(",") if s.strip()] or None
+        try:
+            return search_module.search_models(query, sources=wanted, limit=limit)
+        except Exception as error:
+            return {"ok": False, "stage": "search", "error": f"{type(error).__name__}: {error}", "hint": ""}
+
+    def generate_bom(self, parts: list[dict] | None = None, purchased: list[dict] | None = None) -> dict:
+        render = self.workspace.get("render")
+        if not render or not render.get("ok"):
+            return {
+                "ok": False,
+                "stage": "bom",
+                "error": "还没有成功的渲染结果",
+                "hint": "先调用 render_model",
+            }
+        if not parts and not purchased:
+            parts = render.get("bomItems") or []
+            purchased = []
+        return bom_tool.generate_bom(parts or [], purchased or [])
+
     def todo_manage(self, action: str, items: list[dict] | None = None) -> dict:
         items = items or []
         if action == "init":
@@ -395,6 +442,17 @@ class ToolRunner:
             return fastener_tool.lookup_fastener(
                 str(arguments.get("family", "socket_head_cap")),
                 str(arguments.get("spec", "")),
+            )
+        if name == "search_models":
+            return self.search_models(
+                str(arguments.get("query", "")),
+                str(arguments.get("sources", "")) or None,
+                int(arguments.get("limit", 12)),
+            )
+        if name == "generate_bom":
+            return self.generate_bom(
+                arguments.get("parts"),
+                arguments.get("purchased"),
             )
         if name == "plan_plate":
             return self.plan_plate(int(arguments.get("count", 8)), str(arguments.get("material", "default")))

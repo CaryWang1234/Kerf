@@ -314,13 +314,21 @@ completed:
   - /dev/preview 路由：拖入 STL/GLB 显示并输出 bbox/三角面/体积
   - 统一结构测试：STL 与 GLB 导入结果除 provenance 外完全一致
   - 桌面安装包（SLATE 同款形式）：PyInstaller one-folder + pywebview 内嵌 FastAPI，Inno Setup 生成 installer/Kerf-Setup-<version>.exe
+  - 切片管线（Bambu Studio 优先，OrcaSlicer 兼容）：server/slicers/registry.py 发现引擎与预设（继承合并、热床尺寸、按机型/喷嘴过滤），runner.py 无头切片；打印页可选机型/工艺/材料并覆盖层高/填充/支撑（前端串行队列防丢写）
+  - AI 模型管理：多 OpenAI 兼容端点 CRUD（密钥掩码、留空不改、清除需显式）、GET /models 探测延迟、Ollama 自动发现；走查脚本验证全链路
+  - 走查 harness：.qoder/walk_print_pipeline.py（SLATE 同款 Playwright 走查，自起隔离 sidecar+dev server，27 项断言覆盖打印管线、AI 模型管理与 P3/P4 搜索+BOM，27/27 全绿）
+  - P3 搜拉模型：统一 search_models（Printables/Thingiverse/MakerWorld token 门控 + 本地标准件库/历史项目）、/api/models/search|fetch、trimesh 转 GLB；前端搜索浮层（双页），模型导入追加 Part+Instance（跨渲染保留），标准件嵌入 bom() 源码
+  - P4 BOM：OpenSCAD bom() 宏预注入 + BOM_ITEM stderr 解析（同名合并）、/api/bom + /api/bom/export（CSV/SpreadsheetML）+ /api/history；BOM 面板（需打印/需采购）、保存版本、PDF 打印视图（/dev/bom 带三视图缩略图）、爆炸图 + BOM 序号标注
 in_progress: []
 blocked: []
-next_action: "人工在浏览器导入 samples/ 中的 STL/GLB 完成 P0 验收，再进入 P1"
+next_action: "P3/P4 已验收（走查 27/27 全绿）；后续按 §7 路线图推进下一阶段"
 known_issues:
+  - drei Html（React 19）卸载时序脆弱：AssemblyViewer 的 PartMesh 必须用稳定 key（name#index）就地复用，勿改回随机 UUID，否则重建装配时抛 removeChild pageerror
   - server/ai 与 P1/P2 相关代码已提前存在，但尚未经过阶段验收
   - AI agent 目前只有模拟测试，尚未做真实模型端到端验收
   - 桌面壳实际使用 pywebview（与 SLATE 一致），与 §3 锁定的 Tauri 2 不一致，待人工定稿
+  - 走查脚本依赖本机已安装 Bambu Studio/OrcaSlicer；pytest 需在 server/ 目录下用 server/.venv 运行
+  - MakerWorld 为非官方接口（Bearer 令牌从浏览器请求头取），随平台版本可能失效
 ```
 
 每次对话结束前更新本段。

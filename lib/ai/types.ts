@@ -7,11 +7,29 @@ export interface AiModel {
   available: boolean;
   needsKey: boolean;
   hasKey: boolean;
+  tools?: boolean | null;
+}
+
+export interface AiProvider {
+  id: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+}
+
+export interface AiModelTest {
+  ok: boolean;
+  message: string;
+  hint?: string;
+  latencyMs?: number;
+  models?: string[];
 }
 
 export interface AiSettings {
   model: string;
   approvalMode: "auto" | "manual";
+  providers: AiProvider[];
   custom: {
     label: string;
     baseUrl: string;

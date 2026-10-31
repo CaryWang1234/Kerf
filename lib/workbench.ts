@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Assembly } from "./ir/types";
+import type { BomRow } from "./sidecar/types";
 
 export type WorkbenchOrigin = "import" | "model" | "demo";
 
@@ -9,13 +10,20 @@ export interface WorkbenchScad {
   values: Record<string, number>;
 }
 
+export interface WorkbenchBom {
+  title: string;
+  rows: BomRow[];
+  images: string[];
+}
+
 export interface WorkbenchSnapshot {
   assembly: Assembly | null;
   origin: WorkbenchOrigin | null;
   scad: WorkbenchScad | null;
+  bom: WorkbenchBom | null;
 }
 
-const SERVER_SNAPSHOT: WorkbenchSnapshot = { assembly: null, origin: null, scad: null };
+const SERVER_SNAPSHOT: WorkbenchSnapshot = { assembly: null, origin: null, scad: null, bom: null };
 let snapshot: WorkbenchSnapshot = SERVER_SNAPSHOT;
 const listeners = new Set<() => void>();
 
@@ -37,6 +45,11 @@ export function setWorkbenchAssembly(
 
 export function setWorkbenchScad(scad: WorkbenchScad | null): void {
   snapshot = { ...snapshot, scad };
+  emit();
+}
+
+export function setWorkbenchBom(bom: WorkbenchBom | null): void {
+  snapshot = { ...snapshot, bom };
   emit();
 }
 

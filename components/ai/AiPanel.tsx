@@ -13,6 +13,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSliders,
   IconStop,
 } from "@/components/shell/icons";
 import {
@@ -26,12 +27,15 @@ import {
   listAiSessions,
   patchAiSession,
   streamAiChat,
+  testAiModel,
   updateAiSettings,
   updateAiWorkspace,
 } from "@/lib/ai/client";
 import type {
   AiMessage,
   AiModel,
+  AiModelTest,
+  AiProvider,
   AiSessionData,
   AiSessionSummary,
   AiTodo,
@@ -44,6 +48,34 @@ interface StreamState {
   text: string;
   reasoning: string;
   tools: AiToolCall[];
+}
+
+interface ProviderDraft {
+  id?: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  hasKey: boolean;
+  clearKey: boolean;
+}
+
+const PROVIDER_TEMPLATES: Array<{ label: string; baseUrl: string; model: string }> = [
+  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { label: "自定义", baseUrl: "", model: "" },
+];
+
+function draftsOf(providers: AiProvider[]): ProviderDraft[] {
+  return providers.map((provider) => ({
+    id: provider.id,
+    label: provider.label,
+    baseUrl: provider.baseUrl,
+    model: provider.model,
+    apiKey: "",
+    hasKey: provider.hasKey,
+    clearKey: false,
+  }));
 }
 
 const EMPTY_STREAM: StreamState = { text: "", reasoning: "", tools: [] };
@@ -158,6 +190,13 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [savedProviders, setSavedProviders] = useState<AiProvider[]>([]);
+  const [providerDrafts, setProviderDrafts] = useState<ProviderDraft[]>([]);
+  const [providerTests, setProviderTests] = useState<Record<string, AiModelTest>>({});
+  const [testingProvider, setTestingProvider] = useState<string | null>(null);
+  const [savingProviders, setSavingProviders] = useState(false);
+  const [managerError, setManagerError] = useState<string | null>(null);
 
   const sessionIdRef = useRef<string | null>(null);
   const streamRef = useRef<StreamState>(EMPTY_STREAM);
@@ -234,6 +273,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
         setNotice("未发现可用模型：启动 Ollama，或在 sidecar 设置里配置 OpenAI 兼容端点。");
       }
       setApprovalMode(settings.approvalMode);
+      setSavedProviders(settings.providers ?? []);
       setSessions(recent);
       if (recent.length > 0) {
         applySession(await getAiSession(recent[0].id));
@@ -287,12 +327,86 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
       setModels(list);
       if (!modelId) {
         setModelId(list.find((item) => item.available)?.id ?? "");
+      } else if (!list.some((item) => item.id === modelId)) {
+        const fallback = list.find((item) => item.available)?.id ?? "";
+        setModelId(fallback);
+        void updateAiSettings({ model: fallback }).catch(() => undefined);
+        const id = sessionIdRef.current;
+        if (id) void patchAiSession(id, { model: fallback }).catch(() => undefined);
       }
       if (list.length === 0) {
         setNotice("仍未发现可用模型：启动 Ollama 后刷新，或配置 OpenAI 兼容端点。");
       }
     } catch (cause) {
       setError(messageOf(cause));
+    }
+  }
+
+  function openModelManager() {
+    setProviderDrafts(draftsOf(savedProviders));
+    setProviderTests({});
+    setManagerError(null);
+    setManagerOpen(true);
+    // 与服务器对账：保存后重开时本地状态偶发为空，以 settings 为准回填
+    void getAiSettings()
+      .then((settings) => {
+        setSavedProviders(settings.providers ?? []);
+        setProviderDrafts((previous) =>
+          previous.length === 0 ? draftsOf(settings.providers ?? []) : previous,
+        );
+      })
+      .catch(() => undefined);
+  }
+
+  async function saveProviders() {
+    if (savingProviders) return;
+    setSavingProviders(true);
+    setManagerError(null);
+    try {
+      const settings = await updateAiSettings({
+        providers: providerDrafts.map((draft) => ({
+          id: draft.id,
+          label: draft.label,
+          baseUrl: draft.baseUrl,
+          model: draft.model,
+          ...(draft.clearKey
+            ? { apiKey: "" }
+            : draft.apiKey.trim()
+              ? { apiKey: draft.apiKey.trim() }
+              : {}),
+        })),
+      });
+      setSavedProviders(settings.providers ?? []);
+      setProviderDrafts(draftsOf(settings.providers ?? []));
+      await reloadModels();
+      setManagerOpen(false);
+      setNotice(
+        settings.providers.length > 0
+          ? `已保存 ${settings.providers.length} 个自定义端点。`
+          : "已清空自定义端点。",
+      );
+    } catch (cause) {
+      setManagerError(messageOf(cause));
+    } finally {
+      setSavingProviders(false);
+    }
+  }
+
+  async function testProvider(draft: ProviderDraft) {
+    if (!draft.id) {
+      return;
+    }
+    setTestingProvider(draft.id);
+    try {
+      const result = await testAiModel(`provider:${draft.id}`);
+      setProviderTests((previous) => ({ ...previous, [draft.id as string]: result }));
+    } catch (cause) {
+      setProviderTests((previous) => ({
+        ...previous,
+        [draft.id as string]: { ok: false, message: messageOf(cause) },
+      }));
+    } finally {
+      setTestingProvider(null);
     }
   }
 
@@ -490,11 +604,17 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.isComposing) onClose();
+      if (event.key === "Escape" && !event.isComposing) {
+        if (managerOpen) {
+          setManagerOpen(false);
+          return;
+        }
+        onClose();
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, managerOpen]);
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -941,6 +1061,15 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
                         {approvalMode === "auto" ? "自动执行" : "帮我批准"}
                       </button>
                       <span className="ml-auto" />
+                      <button
+                        type="button"
+                        onClick={openModelManager}
+                        disabled={running}
+                        title="管理模型端点"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-kerf-line text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg disabled:opacity-40"
+                      >
+                        <IconSliders className="h-3.5 w-3.5" />
+                      </button>
                       <span className="relative inline-flex shrink-0 items-center">
                         <select
                           value={modelId}
@@ -958,6 +1087,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
                             >
                               {model.label}
                               {model.available ? "" : "（不可用）"}
+                              {model.tools === false ? "（不支持工具）" : ""}
                             </option>
                           ))}
                         </select>
@@ -993,6 +1123,212 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
+      {managerOpen ? (
+        <div
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-3 backdrop-blur-[2px] sm:items-center sm:p-6"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setManagerOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="模型管理"
+            className="kerf-pop flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-bg shadow-2xl"
+          >
+            <div className="flex h-12 shrink-0 items-center justify-between border-b border-kerf-line px-4">
+              <div className="flex items-center gap-2">
+                <IconSliders className="h-3.5 w-3.5 text-kerf-muted" />
+                <span className="text-[13px] font-medium text-kerf-fg">模型管理</span>
+                <span className="kerf-mono rounded-full border border-kerf-line px-1.5 py-0.5 text-[9px] text-kerf-faint">
+                  {providerDrafts.length}/12
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManagerOpen(false)}
+                title="关闭"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-kerf-faint transition hover:bg-kerf-hover hover:text-kerf-fg"
+              >
+                <IconClose className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="kerf-no-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
+              <p className="text-[11px] leading-5 text-kerf-muted">
+                添加 OpenAI 兼容端点。密钥只保存在本机 sidecar 数据目录；Ollama 模型会自动发现，无需在这里添加。
+              </p>
+
+              <div className="mt-3 space-y-2.5">
+                {providerDrafts.map((draft, index) => {
+                  const test = draft.id ? providerTests[draft.id] : undefined;
+                  const update = (patch: Partial<ProviderDraft>) =>
+                    setProviderDrafts((previous) =>
+                      previous.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, ...patch } : item,
+                      ),
+                    );
+                  return (
+                    <div
+                      key={draft.id ?? `new-${index}`}
+                      className="rounded-kerf-lg border border-kerf-line bg-kerf-card p-3"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={draft.label}
+                          onChange={(event) => update({ label: event.target.value })}
+                          placeholder="名称（例如 DeepSeek）"
+                          className="min-w-0 flex-1 bg-transparent text-[12px] font-medium text-kerf-fg outline-none placeholder:text-kerf-faint"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProviderDrafts((previous) =>
+                              previous.filter((_, itemIndex) => itemIndex !== index),
+                            )
+                          }
+                          title="移除端点"
+                          className="flex h-6 w-6 items-center justify-center rounded-full text-kerf-faint transition hover:bg-kerf-hover hover:text-kerf-danger"
+                        >
+                          <IconClose className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          value={draft.baseUrl}
+                          onChange={(event) => update({ baseUrl: event.target.value })}
+                          placeholder="Base URL（以 /v1 结尾）"
+                          spellCheck={false}
+                          className="kerf-mono h-8 rounded-kerf-sm border border-kerf-line bg-kerf-bg px-2.5 text-[10px] text-kerf-fg outline-none transition focus:border-kerf-line-strong placeholder:text-kerf-faint"
+                        />
+                        <input
+                          value={draft.model}
+                          onChange={(event) => update({ model: event.target.value })}
+                          placeholder="模型名"
+                          spellCheck={false}
+                          className="kerf-mono h-8 rounded-kerf-sm border border-kerf-line bg-kerf-bg px-2.5 text-[10px] text-kerf-fg outline-none transition focus:border-kerf-line-strong placeholder:text-kerf-faint"
+                        />
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <input
+                          type="password"
+                          value={draft.apiKey}
+                          onChange={(event) =>
+                            update({ apiKey: event.target.value, clearKey: false })
+                          }
+                          placeholder={
+                            draft.hasKey && !draft.clearKey
+                              ? "密钥已保存，留空不改"
+                              : "API Key（本地端点可留空）"
+                          }
+                          autoComplete="new-password"
+                          className="kerf-mono h-8 min-w-0 flex-1 rounded-kerf-sm border border-kerf-line bg-kerf-bg px-2.5 text-[10px] text-kerf-fg outline-none transition focus:border-kerf-line-strong placeholder:text-kerf-faint"
+                        />
+                        {draft.hasKey ? (
+                          <button
+                            type="button"
+                            onClick={() => update({ clearKey: !draft.clearKey, apiKey: "" })}
+                            className="kerf-mono shrink-0 rounded-full border border-kerf-line px-2 py-1 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg"
+                          >
+                            {draft.clearKey ? "保留密钥" : "清除密钥"}
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="mt-2 flex min-h-[24px] items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!draft.id || testingProvider === draft.id}
+                          onClick={() => void testProvider(draft)}
+                          title={draft.id ? "测试已保存的连接" : "先保存再测试"}
+                          className="kerf-mono shrink-0 rounded-full border border-kerf-line px-2 py-0.5 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg disabled:opacity-40"
+                        >
+                          {testingProvider === draft.id ? "测试中…" : "测试连接"}
+                        </button>
+                        {test ? (
+                          <span
+                            title={test.hint || test.message}
+                            className={`kerf-mono min-w-0 truncate text-[9px] ${
+                              test.ok ? "text-kerf-accent" : "text-kerf-danger"
+                            }`}
+                          >
+                            {test.message}
+                            {test.latencyMs != null ? ` · ${test.latencyMs} ms` : ""}
+                          </span>
+                        ) : !draft.id ? (
+                          <span className="text-[9px] text-kerf-faint">保存后可测试</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+                {providerDrafts.length === 0 ? (
+                  <p className="rounded-kerf-lg border border-dashed border-kerf-line px-3 py-6 text-center text-[11px] text-kerf-faint">
+                    还没有自定义端点
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {PROVIDER_TEMPLATES.map((template) => (
+                  <button
+                    key={template.label}
+                    type="button"
+                    onClick={() =>
+                      setProviderDrafts((previous) => [
+                        ...previous,
+                        {
+                          label: template.label,
+                          baseUrl: template.baseUrl,
+                          model: template.model,
+                          apiKey: "",
+                          hasKey: false,
+                          clearKey: false,
+                        },
+                      ])
+                    }
+                    className="kerf-mono rounded-full border border-kerf-line px-2.5 py-1 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg"
+                  >
+                    + {template.label}
+                  </button>
+                ))}
+              </div>
+
+              {managerError ? (
+                <p className="mt-3 text-[11px] leading-5 text-kerf-danger">{managerError}</p>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-kerf-line px-4 py-3">
+              <button
+                type="button"
+                onClick={() => void reloadModels()}
+                className="kerf-mono flex items-center gap-1 rounded-full border border-kerf-line px-2.5 py-1.5 text-[10px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg"
+              >
+                <IconRefresh className="h-3 w-3" />
+                刷新模型列表
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setManagerOpen(false)}
+                  className="rounded-full border border-kerf-line px-3 py-1.5 text-[11px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveProviders()}
+                  disabled={savingProviders}
+                  className="rounded-full bg-kerf-accent px-3.5 py-1.5 text-[11px] font-medium text-kerf-accent-fg transition hover:opacity-85 disabled:opacity-40"
+                >
+                  {savingProviders ? "保存中…" : "保存"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

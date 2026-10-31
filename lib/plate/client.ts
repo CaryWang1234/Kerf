@@ -38,10 +38,18 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function requestPlate(assembly: Assembly): Promise<PlateResult> {
-  return post<PlateResult>("/api/plate", { assembly: assemblyToWire(assembly) });
+export function requestPlate(assembly: Assembly, bedMm?: number): Promise<PlateResult> {
+  return post<PlateResult>("/api/plate", { assembly: assemblyToWire(assembly), bedMm });
 }
 
-export function requestSlice(assembly: Assembly, partName: string): Promise<SliceResult> {
-  return post<SliceResult>("/api/slice", { assembly: assemblyToWire(assembly), partName });
+export function requestSlice(
+  assembly: Assembly,
+  partName: string,
+  bedMm?: number,
+): Promise<SliceResult> {
+  return post<SliceResult>("/api/slice", {
+    assembly: assemblyToWire(assembly),
+    partName,
+    bedMm,
+  });
 }

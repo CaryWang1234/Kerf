@@ -1,18 +1,37 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import BomPanel from "@/components/bom/BomPanel";
 import ParamPanel from "@/components/params/ParamPanel";
+import ModelSearch from "@/components/search/ModelSearch";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
-import { IconTerminal } from "@/components/shell/icons";
-import { buildAssemblyFromMesh } from "@/lib/importers/common";
-import type { Assembly } from "@/lib/ir/types";
+import { IconSearch, IconTerminal } from "@/components/shell/icons";
+import { buildAssemblyFromMesh, IDENTITY_MAT4 } from "@/lib/importers/common";
+import { parseFile } from "@/lib/importers";
+import { bomSnippetForFastener, printableRowNumbers } from "@/lib/bom/rows";
+import type { Assembly, Instance, Part } from "@/lib/ir/types";
 import { extractScadParams, paramValues, rewriteScadParam } from "@/lib/kernels/scad-params";
 import type { ParamDef } from "@/lib/kernels/types";
-import { SidecarError, getDefaultModel, getHealth, renderModel } from "@/lib/sidecar/client";
+import {
+  fetchModel,
+  renderModel,
+  SidecarError,
+  getDefaultModel,
+  getHealth,
+} from "@/lib/sidecar/client";
 import { reportToPrintability } from "@/lib/sidecar/report";
-import type { SidecarHealth, SidecarReport } from "@/lib/sidecar/types";
-import { setWorkbenchAssembly, setWorkbenchScad } from "@/lib/workbench";
+import type {
+  BomRow,
+  SearchModelResult,
+  SidecarHealth,
+  SidecarReport,
+} from "@/lib/sidecar/types";
+import {
+  setWorkbenchAssembly,
+  setWorkbenchBom,
+  setWorkbenchScad,
+} from "@/lib/workbench";
 
 const AssemblyViewer = dynamic(() => import("@/components/viewport/AssemblyViewer"), {
   ssr: false,
@@ -44,6 +63,14 @@ export default function ModelPage() {
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [error, setError] = useState<RenderError | null>(null);
+  const [bomItems, setBomItems] = useState<{ name: string; qty: number }[]>([]);
+  const [bomRows, setBomRows] = useState<BomRow[]>([]);
+  const [explode, setExplode] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** 搜索导入的外部零件：SCAD 重渲染会重建装配，导入件需要跨渲染保留 */
+  const importedExtrasRef = useRef<{ parts: Part[]; instances: Instance[] } | null>(null);
 
   const renderSequence = useRef(0);
   const debounceTimer = useRef<number | null>(null);
@@ -77,10 +104,19 @@ export default function ModelPage() {
           mesh,
           printability: reportToPrintability(result.report),
         });
-        setAssembly(nextAssembly);
-        setWorkbenchAssembly(nextAssembly, "model");
+        const extras = importedExtrasRef.current;
+        const mergedAssembly = extras
+          ? {
+              ...nextAssembly,
+              parts: [...nextAssembly.parts, ...extras.parts],
+              instances: [...nextAssembly.instances, ...extras.instances],
+            }
+          : nextAssembly;
+        setAssembly(mergedAssembly);
+        setWorkbenchAssembly(mergedAssembly, "model");
         setWorkbenchScad({ modelName: nextName, source: nextSource, values: nextValues });
         setReport(result.report);
+        setBomItems(result.bomItems ?? []);
         setDurationMs(result.durationMs);
         setError(null);
         setPhase("ready");
@@ -97,6 +133,8 @@ export default function ModelPage() {
 
   const initialize = useCallback(async () => {
     setPhase("loading");
+    importedExtrasRef.current = null;
+    setNotice(null);
     try {
       const [model, serviceHealth] = await Promise.all([
         getDefaultModel(),
@@ -169,6 +207,108 @@ export default function ModelPage() {
     [scheduleRender, source, values],
   );
 
+  const handleInsertFastener = useCallback(
+    (result: SearchModelResult) => {
+      const snippet = bomSnippetForFastener({
+        title: result.title,
+        standard: typeof result.meta.standard === "string" ? result.meta.standard : undefined,
+        threadPitchMm:
+          typeof result.meta.threadPitchMm === "number" ? result.meta.threadPitchMm : undefined,
+      });
+      handleSourceChange(`${source.replace(/\s*$/, "\n")}\n${snippet}`);
+    },
+    [handleSourceChange, source],
+  );
+
+  const handleImportModel = useCallback(
+    async (result: SearchModelResult) => {
+      setImporting(true);
+      setNotice(null);
+      try {
+        const payload = await fetchModel({ source: result.source, id: result.id });
+        if (!payload.ok || !payload.dataBase64 || !payload.filename) {
+          setNotice(payload.error ?? "模型下载失败");
+          return;
+        }
+        const bytes = Uint8Array.from(atob(payload.dataBase64), (char) => char.charCodeAt(0));
+        const file = new File([bytes], payload.filename, { type: "model/gltf-binary" });
+        const parsed = await parseFile(file);
+        const part = parsed.parts[0];
+        if (!part) {
+          setNotice("下载的模型没有有效几何");
+          return;
+        }
+        const extra = {
+          parts: [part],
+          instances: [
+            { id: crypto.randomUUID(), partId: part.id, transform: IDENTITY_MAT4, qty: 1 },
+          ],
+        };
+        const previous = importedExtrasRef.current;
+        importedExtrasRef.current = previous
+          ? {
+              parts: [...previous.parts, ...extra.parts],
+              instances: [...previous.instances, ...extra.instances],
+            }
+          : extra;
+        setNotice(`已导入：${result.title}`);
+        void doRender(source, values, modelName);
+      } catch (cause) {
+        setNotice(cause instanceof Error ? cause.message : "模型导入失败");
+      } finally {
+        setImporting(false);
+      }
+    },
+    [doRender, source, values],
+  );
+
+  const handleLoadHistory = useCallback(
+    async (result: SearchModelResult) => {
+      setNotice(null);
+      try {
+        const payload = await fetchModel({ source: "history", id: result.id, kind: "history" });
+        if (!payload.ok || !payload.text) {
+          setNotice(payload.error ?? "历史项目读取失败");
+          return;
+        }
+        importedExtrasRef.current = null;
+        setModelName(payload.filename ?? result.title);        handleSourceChange(payload.text);
+      } catch (cause) {
+        setNotice(cause instanceof Error ? cause.message : "历史项目读取失败");
+      }
+    },
+    [handleSourceChange],
+  );
+
+  const handleExportPdf = useCallback(
+    async (rows: BomRow[]) => {
+      setNotice(null);
+      try {
+        const result = await renderModel({ source, params: values, withImages: true });
+        if (!result.ok) {
+          setNotice(result.error);
+          return;
+        }
+        setWorkbenchBom({ title: modelName, rows, images: result.images });
+        window.open("/dev/bom", "_blank");
+      } catch (cause) {
+        setNotice(cause instanceof Error ? cause.message : "生成 PDF 前置渲染失败");
+      }
+    },
+    [modelName, source, values],
+  );
+
+  const bomNumbers = useMemo(() => {
+    const numbers = printableRowNumbers(bomRows);
+    if (!assembly || numbers.size === 0) return null;
+    const map: Record<string, number> = {};
+    for (const part of assembly.parts) {
+      const rowNo = numbers.get(part.name);
+      if (rowNo != null) map[part.id] = rowNo;
+    }
+    return Object.keys(map).length > 0 ? map : null;
+  }, [assembly, bomRows]);
+
   const status: DevStatusItem[] = [
     { label: "MODEL", value: modelName },
     { label: "KERNEL", value: "SCAD" },
@@ -192,6 +332,9 @@ export default function ModelPage() {
       eyebrow="P1 · SCAD"
       actions={
         <>
+          <ToolButton onClick={() => setSearchOpen(true)} disabled={importing}>
+            {importing ? "导入中…" : "搜模型"}
+          </ToolButton>
           <ToolButton
             onClick={() => void doRender(source, values, modelName)}
             disabled={phase === "rendering" || phase === "loading"}
@@ -224,10 +367,34 @@ export default function ModelPage() {
 
           <section className="relative h-[260px] min-h-0 min-w-0 shrink-0 overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto">
             {assembly ? (
-              <AssemblyViewer assembly={assembly} enableControls />
+              <AssemblyViewer
+                assembly={assembly}
+                enableControls
+                exploded={explode}
+                bomNumbers={bomNumbers}
+              />
             ) : (
               <ViewerState phase={phase} onRetry={() => void initialize()} />
             )}
+
+            <div className="pointer-events-auto absolute bottom-4 right-4 flex items-center gap-2 rounded-full border border-kerf-line bg-kerf-card/90 px-3 py-1.5 backdrop-blur">
+              <span className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">爆炸</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(explode * 100)}
+                onChange={(event) => setExplode(Number(event.target.value) / 100)}
+                className="h-1 w-24 accent-kerf-accent"
+                aria-label="爆炸图系数"
+              />
+            </div>
+
+            {notice ? (
+              <div className="absolute left-4 bottom-16 max-w-[60%] rounded-kerf-lg border border-kerf-line bg-kerf-card/95 px-3 py-2 backdrop-blur">
+                <p className="text-[11px] leading-5 text-kerf-fg">{notice}</p>
+              </div>
+            ) : null}
 
             <span className="kerf-mono pointer-events-none absolute left-4 top-4 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 text-[9px] tracking-[0.18em] text-kerf-faint backdrop-blur">
               220 × 220 MM · Z-UP
@@ -271,9 +438,26 @@ export default function ModelPage() {
               disabled={phase === "loading"}
             />
             <InspectionPanel report={report} />
+            <BomPanel
+              assembly={assembly}
+              purchasedItems={bomItems}
+              dirty={phase === "rendering" || phase === "loading"}
+              modelName={modelName}
+              source={source}
+              onExportPdf={(rows) => void handleExportPdf(rows)}
+              onRowsChange={setBomRows}
+            />
           </div>
         </aside>
       </div>
+
+      <ModelSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onInsertFastener={handleInsertFastener}
+        onImportModel={(result) => void handleImportModel(result)}
+        onLoadHistory={(result) => void handleLoadHistory(result)}
+      />
     </DevShell>
   );
 }

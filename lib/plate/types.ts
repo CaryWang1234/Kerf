@@ -39,6 +39,13 @@ export interface PlateSuccess {
 
 export interface SliceSuccess {
   ok: true;
+  engine: string;
+  engineLabel: string;
+  profile: {
+    machine: string;
+    process: string;
+    filament: string;
+  };
   placements: Array<{
     instanceId: string;
     materialId: string;
@@ -49,6 +56,8 @@ export interface SliceSuccess {
   gcodeBytes: number;
   durationMs: number;
   stderrTail: string;
+  bedMm: number;
+  printTime: string;
 }
 
 export interface PipelineFailure {
@@ -57,6 +66,8 @@ export interface PipelineFailure {
   error: string;
   hint: string;
   stderrTail?: string;
+  engine?: string;
+  engineLabel?: string;
 }
 
 export type PlateResult = PlateSuccess | PipelineFailure;

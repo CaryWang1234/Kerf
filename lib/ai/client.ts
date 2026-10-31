@@ -2,6 +2,7 @@ import { SIDECAR_BASE_URL } from "../sidecar/client";
 import type {
   AiEvent,
   AiModel,
+  AiModelTest,
   AiSessionData,
   AiSessionSummary,
   AiSettings,
@@ -56,12 +57,26 @@ export async function getAiSettings(): Promise<AiSettings> {
 export async function updateAiSettings(patch: {
   model?: string;
   approvalMode?: "auto" | "manual";
+  providers?: Array<{
+    id?: string;
+    label: string;
+    baseUrl: string;
+    model: string;
+    apiKey?: string;
+  }>;
 }): Promise<AiSettings> {
   const payload = await request<{ ok: boolean; settings: AiSettings }>("/api/ai/settings", {
     method: "PUT",
     body: JSON.stringify(patch),
   });
   return payload.settings;
+}
+
+export async function testAiModel(modelId: string): Promise<AiModelTest> {
+  return request<AiModelTest>("/api/ai/models/test", {
+    method: "POST",
+    body: JSON.stringify({ modelId }),
+  });
 }
 
 export async function listAiSessions(): Promise<AiSessionSummary[]> {

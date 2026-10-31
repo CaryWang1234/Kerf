@@ -5,7 +5,7 @@ import {
   type BoundsMm,
   type KernelId,
   type Mat4,
-  type MeshRef,
+  type Part,
   type PrintabilityReport,
   type Provenance,
   type Vec3,
@@ -247,56 +247,50 @@ const UNCHECKED_PRINTABILITY: PrintabilityReport = {
   issues: [],
 };
 
-/** 所有导入器与建模内核唯一的 Assembly 出口，保证下游结构一致 */
-export function buildAssemblyFromMesh({
-  fileName,
-  format,
-  mesh,
-  printability,
-  provenance,
-  activeKernel,
-}: BuildAssemblyInput): Assembly {
+function buildPart(input: BuildAssemblyInput): Part {
   const partId = crypto.randomUUID();
-  const baseName = stripExtension(fileName) || "未命名模型";
-  const boundsMm = computeBoundsMm(mesh);
-  const isCodeCad = format === "scad";
-  const meshRef: MeshRef = {
-    format: "tri-mesh-v1",
-    positions: mesh.positions,
-    indices: mesh.indices,
-    triangleCount: countTriangles(mesh),
-    boundsMm,
+  const baseName = stripExtension(input.fileName) || "未命名模型";
+  const boundsMm = computeBoundsMm(input.mesh);
+  const isCodeCad = input.format === "scad";
+  return {
+    id: partId,
+    name: baseName,
+    representations: {},
+    activeKernel: input.activeKernel !== undefined ? input.activeKernel : isCodeCad ? "scad" : null,
+    canonicalMesh: {
+      format: "tri-mesh-v1",
+      positions: input.mesh.positions,
+      indices: input.mesh.indices,
+      triangleCount: countTriangles(input.mesh),
+      boundsMm,
+    },
+    material: { ...DEFAULT_MATERIAL },
+    volumeCm3: computeVolumeCm3(input.mesh),
+    printability: input.printability ?? UNCHECKED_PRINTABILITY,
+    provenance: {
+      kind: isCodeCad ? "code-cad" : "import",
+      editable: isCodeCad,
+      regenerable: isCodeCad,
+      lineage: [`${input.format}:${input.fileName}`],
+      ...input.provenance,
+    },
+    dirty: false,
   };
+}
 
+/** 所有导入器与建模内核唯一的 Assembly 出口，保证下游结构一致 */
+export function buildAssemblyFromMesh(input: BuildAssemblyInput): Assembly {
+  const part = buildPart(input);
   const assembly: Assembly = {
     id: crypto.randomUUID(),
-    name: baseName,
+    name: part.name,
     units: "mm",
     up: "Z",
-    parts: [
-      {
-        id: partId,
-        name: baseName,
-        representations: {},
-        activeKernel: activeKernel !== undefined ? activeKernel : isCodeCad ? "scad" : null,
-        canonicalMesh: meshRef,
-        material: { ...DEFAULT_MATERIAL },
-        volumeCm3: computeVolumeCm3(mesh),
-        printability: printability ?? UNCHECKED_PRINTABILITY,
-        provenance: {
-          kind: isCodeCad ? "code-cad" : "import",
-          editable: isCodeCad,
-          regenerable: isCodeCad,
-          lineage: [`${format}:${fileName}`],
-          ...provenance,
-        },
-        dirty: false,
-      },
-    ],
+    parts: [part],
     instances: [
       {
         id: crypto.randomUUID(),
-        partId,
+        partId: part.id,
         transform: IDENTITY_MAT4,
         qty: 1,
       },
@@ -306,4 +300,21 @@ export function buildAssemblyFromMesh({
   };
 
   return AssemblySchema.parse(assembly);
+}
+
+/** 向现有装配追加一个 Part + Instance（搜索导入的模型走这里） */
+export function appendAssemblyPart(
+  assembly: Assembly,
+  input: Omit<BuildAssemblyInput, "activeKernel">,
+): Assembly {
+  const part = buildPart(input);
+  const next: Assembly = {
+    ...assembly,
+    parts: [...assembly.parts, part],
+    instances: [
+      ...assembly.instances,
+      { id: crypto.randomUUID(), partId: part.id, transform: IDENTITY_MAT4, qty: 1 },
+    ],
+  };
+  return AssemblySchema.parse(next);
 }

@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 from plate import PlateItem, build_3mf, gcode_filename, nest
-from slicers import orca
+from slicers import registry, runner
 
 
 def cube_items(count: int = 8, size: float = 40.0, material: str = "pla") -> list[PlateItem]:
@@ -89,8 +89,9 @@ def test_gcode_filename_is_stable_and_sanitized():
 
 
 def test_unconfigured_slice_is_structured(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner.registry, "discover_engines", lambda: [])
     monkeypatch.setenv("KERF_ORCA", str(tmp_path / "missing.exe"))
-    result = orca.slice_plate(cube_items(1), "asm")
+    result = runner.slice_plate(cube_items(1), "asm")
     assert result["ok"] is False
     assert result["stage"] == "slice"
 
@@ -110,14 +111,17 @@ def test_slice_with_fake_orca(monkeypatch, tmp_path):
     settings.write_text("{}", encoding="utf-8")
     filaments.write_text("{}", encoding="utf-8")
     gcode_dir = tmp_path / "gcode"
+    engine = registry.Engine("orca", "OrcaSlicer", (sys.executable, str(fake)), ())
 
+    monkeypatch.setattr(runner.registry, "discover_engines", lambda: [engine])
     monkeypatch.setenv("KERF_ORCA", f"{sys.executable} {fake}")
     monkeypatch.setenv("KERF_ORCA_SETTINGS", str(settings))
     monkeypatch.setenv("KERF_ORCA_FILAMENTS", str(filaments))
     monkeypatch.setenv("KERF_GCODE_DIR", str(gcode_dir))
 
-    result = orca.slice_plate(cube_items(2), "asm-1", "plate")
+    result = runner.slice_plate(cube_items(2), "asm-1", "plate")
     assert result["ok"] is True
+    assert result["engine"] == "orca"
     assert result["filename"].startswith("asm-1_plate_")
     assert Path(result["gcodePath"]).is_file()
     assert Path(result["gcodePath"]).read_bytes() == b"G28\nG1 X10 Y10\n"

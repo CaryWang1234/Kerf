@@ -7,7 +7,15 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ai import agent, store
-from ai.config import discover_models, public_settings, strip_private, write_settings
+from ai.config import (
+    discover_models,
+    probe_model,
+    public_settings,
+    read_settings,
+    sanitize_providers,
+    strip_private,
+    write_settings,
+)
 from ai.tools import ToolRunner
 from tools import extract_params as params_tool
 
@@ -49,16 +57,39 @@ class CustomSettings(BaseModel):
     apiKey: str | None = None
 
 
+class ProviderSettings(BaseModel):
+    id: str | None = None
+    label: str = ""
+    baseUrl: str = ""
+    model: str = ""
+    apiKey: str | None = None
+
+
 class SettingsUpdate(BaseModel):
     model: str | None = None
     approvalMode: str | None = None
+    providers: list[ProviderSettings] | None = None
     custom: CustomSettings | None = None
+
+
+class ModelTestRequest(BaseModel):
+    modelId: str
 
 
 @router.get("/models")
 async def models() -> dict:
     catalog = await discover_models()
     return {"ok": True, "models": strip_private(catalog)}
+
+
+@router.post("/models/test")
+async def test_model(request: ModelTestRequest) -> dict:
+    catalog = await discover_models()
+    model = next((item for item in catalog if item["id"] == request.modelId), None)
+    if model is None:
+        return {"ok": False, "message": "模型不存在或已移除", "hint": "刷新模型列表后重试"}
+    result = await probe_model(model)
+    return {"ok": bool(result.get("ok")), "model": strip_private([model])[0], **result}
 
 
 @router.get("/settings")
@@ -84,6 +115,21 @@ def put_settings(request: SettingsUpdate) -> dict:
         if request.custom.apiKey is not None:
             custom["apiKey"] = request.custom.apiKey.strip()
         patch["custom"] = custom
+    if request.providers is not None:
+        current = read_settings()
+        try:
+            providers = sanitize_providers(
+                [provider.model_dump() for provider in request.providers],
+                current.get("providers") or [],
+            )
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+        patch["providers"] = providers
+        selected = str(current.get("model", ""))
+        if selected.startswith("provider:"):
+            provider_ids = {provider["id"] for provider in providers}
+            if selected.split(":", 1)[1] not in provider_ids:
+                patch["model"] = ""
     settings = write_settings(patch)
     return {"ok": True, "settings": public_settings(settings)}
 

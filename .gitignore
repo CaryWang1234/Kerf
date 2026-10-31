@@ -1,6 +1,8 @@
 # 依赖与构建产物
 node_modules/
 .next/
+.next-walk/
+.qoder/*.png
 out/
 dist/
 build/

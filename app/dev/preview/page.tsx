@@ -2,11 +2,17 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type DragEvent } from "react";
+import ModelSearch from "@/components/search/ModelSearch";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IconImport } from "@/components/shell/icons";
 import { ImportError, parseFile } from "@/lib/importers";
+import { appendAssemblyPart } from "@/lib/importers/common";
 import type { Assembly } from "@/lib/ir/types";
+import { fetchModel } from "@/lib/sidecar/client";
+import type { SearchModelResult } from "@/lib/sidecar/types";
 import { setWorkbenchAssembly, setWorkbenchScad } from "@/lib/workbench";
+
+const SEARCH_MIME = "application/x-kerf-search";
 
 const AssemblyViewer = dynamic(() => import("@/components/viewport/AssemblyViewer"), {
   ssr: false,
@@ -23,6 +29,7 @@ export default function PreviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadFile = useCallback(async (file: File) => {
@@ -49,14 +56,60 @@ export default function PreviewPage() {
     }
   }, []);
 
+  const importSearchModel = useCallback(async (result: SearchModelResult) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const payload = await fetchModel({ source: result.source, id: result.id });
+      if (!payload.ok || !payload.dataBase64 || !payload.filename) {
+        setError(payload.error ?? "模型下载失败");
+        return;
+      }
+      const bytes = Uint8Array.from(atob(payload.dataBase64), (char) => char.charCodeAt(0));
+      const file = new File([bytes], payload.filename, { type: "model/gltf-binary" });
+      const parsed = await parseFile(file);
+      setAssembly((previous) => {
+        if (!previous) {
+          setWorkbenchAssembly(parsed, "import");
+          return parsed;
+        }
+        const merged = appendAssemblyPart(previous, {
+          fileName: payload.filename ?? result.title,
+          format: "glb",
+          mesh: {
+            positions: parsed.parts[0].canonicalMesh.positions,
+            indices: parsed.parts[0].canonicalMesh.indices,
+          },
+        });
+        setWorkbenchAssembly(merged, "import");
+        return merged;
+      });
+      setFileName((previous) => previous ?? payload.filename ?? result.title);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "模型导入失败");
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       event.preventDefault();
       setDragActive(false);
+      const searchPayload = event.dataTransfer.getData(SEARCH_MIME);
+      if (searchPayload) {
+        try {
+          const result = JSON.parse(searchPayload) as SearchModelResult;
+          if (result.kind === "model") void importSearchModel(result);
+        } catch {
+          setError("拖入的搜索结果无效");
+        }
+        return;
+      }
       const file = event.dataTransfer.files?.[0];
       if (file) void loadFile(file);
     },
-    [loadFile],
+    [importSearchModel, loadFile],
   );
 
   const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
@@ -95,6 +148,9 @@ export default function PreviewPage() {
       eyebrow="P0 · STL / GLB"
       actions={
         <>
+          <ToolButton onClick={() => setSearchOpen(true)} disabled={busy}>
+            搜模型
+          </ToolButton>
           <ToolButton onClick={() => fileInputRef.current?.click()} disabled={busy}>
             {busy ? "解析中…" : "选择文件"}
           </ToolButton>
@@ -205,6 +261,12 @@ export default function PreviewPage() {
             </div>
           ) : null}
         </div>
+
+        <ModelSearch
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onImportModel={(result) => void importSearchModel(result)}
+        />
       </div>
     </DevShell>
   );

@@ -10,11 +10,13 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
+from bom import merge_bom_items, parse_bom_lines
 from config import find_openscad
 
 PARAM_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RENDER_TIMEOUT_SECONDS = 120
 IMAGE_SIZE = "720,540"
+BOM_MODULE = 'module bom(name, qty=1) { echo(str("BOM_ITEM|", name, "|", qty)); }\n'
 
 
 class KernelError(Exception):
@@ -57,6 +59,13 @@ def _format_param(name: str, value: float) -> str:
     return f"{name}={number:g}"
 
 
+def _inject_bom_module(source: str) -> str:
+    """补上 bom() 宏定义；用户已自定义时保留用户版本。"""
+    if re.search(r"\bmodule\s+bom\s*\(", source):
+        return source
+    return BOM_MODULE + "\n" + source
+
+
 def render(
     source: str,
     params: dict[str, float] | None = None,
@@ -74,7 +83,7 @@ def render(
     with tempfile.TemporaryDirectory(prefix="kerf-scad-") as tmp:
         work_dir = Path(tmp)
         scad_path = work_dir / "model.scad"
-        scad_path.write_text(source, encoding="utf-8")
+        scad_path.write_text(_inject_bom_module(source), encoding="utf-8")
         stl_path = work_dir / "model.stl"
 
         command = [
@@ -111,6 +120,9 @@ def render(
             raise KernelError("render", f"无法启动 OpenSCAD：{error}") from error
 
         stderr_tail = format_stderr(completed.stderr or "")
+        bom_items = merge_bom_items(
+            parse_bom_lines(f"{completed.stdout or ''}\n{completed.stderr or ''}")
+        )
         if completed.returncode != 0 or not stl_path.is_file():
             raise KernelError(
                 "render",
@@ -140,6 +152,7 @@ def render(
                 "indices": indices.tolist(),
             },
             "images": images,
+            "bomItems": bom_items,
             "stderrTail": stderr_tail,
             "imageWarning": image_warning,
             "durationMs": int((time.perf_counter() - started) * 1000),

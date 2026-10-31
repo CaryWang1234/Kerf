@@ -34,6 +34,8 @@ export interface RenderSuccess {
   boundsMm: { min: [number, number, number]; max: [number, number, number] };
   durationMs: number;
   stderrTail: string;
+  /** bom() 宏回显合并后的条目（需采购项） */
+  bomItems: { name: string; qty: number }[];
 }
 
 export interface RenderFailure {
@@ -62,4 +64,67 @@ export interface DefaultModel {
   ok: boolean;
   name: string;
   source: string;
+}
+
+export interface SearchModelResult {
+  id: string;
+  source: string;
+  kind: "model" | "fastener" | "history" | "notice";
+  title: string;
+  author: string;
+  thumbUrl: string;
+  pageUrl: string;
+  meta: Record<string, unknown>;
+}
+
+export interface SearchSourceReport {
+  id: string;
+  ok: boolean;
+  error: string;
+  hint: string;
+  count: number;
+}
+
+export interface SearchModelsResult {
+  ok: boolean;
+  query: string;
+  results: SearchModelResult[];
+  sources: SearchSourceReport[];
+}
+
+export interface FetchModelResult {
+  ok: boolean;
+  kind?: "model" | "history";
+  source?: string;
+  filename?: string;
+  dataBase64?: string;
+  text?: string;
+  stage?: string;
+  error?: string;
+  hint?: string;
+}
+
+export interface BomRow {
+  no: number;
+  name: string;
+  kind: "print" | "purchase";
+  qty: number;
+}
+
+export interface GenerateBomResult {
+  ok: boolean;
+  rows?: BomRow[];
+  count?: number;
+  stage?: string;
+  error?: string;
+  hint?: string;
+}
+
+export interface SaveHistoryResult {
+  ok: boolean;
+  name?: string;
+  path?: string;
+  stage?: string;
+  error?: string;
+  hint?: string;
 }

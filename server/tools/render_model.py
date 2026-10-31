@@ -19,7 +19,7 @@ def render_model(
 
     前置检查：
       - 标准件必须通过 lookup_fastener 查询尺寸，禁止凭记忆写螺丝/轴承参数
-      - 所有标准件必须用 bom() 宏包裹（P4 上线后才强制）
+      - 所有标准件必须用 bom() 宏包裹（P4：未包裹的标准件不会进 BOM）
       - 参数必须来自 // [min:max]，不要用魔法数字
 
     禁止行为：
@@ -65,6 +65,7 @@ def render_model(
         "mesh": result["mesh"],
         "images": result["images"],
         "imageWarning": result["imageWarning"],
+        "bomItems": result.get("bomItems", []),
         "report": report,
         "boundsMm": result["boundsMm"],
         "durationMs": result["durationMs"],

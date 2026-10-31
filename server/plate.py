@@ -212,11 +212,15 @@ def _safe_component(value: str) -> str:
     return cleaned[:64]
 
 
-def summarize_plate(items: list[PlateItem], placements: list[dict]) -> dict:
+def summarize_plate(
+    items: list[PlateItem],
+    placements: list[dict],
+    bed_mm: float = BED_SIZE_MM,
+) -> dict:
     by_instance = {item.instance_id: item for item in items}
     return {
         "ok": True,
-        "bedMm": BED_SIZE_MM,
+        "bedMm": bed_mm,
         "spacingMm": SPACING_MM,
         "items": [
             {
