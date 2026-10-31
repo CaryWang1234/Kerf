@@ -1,0 +1,998 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import RichText from "@/components/ai/RichText";
+import ToolCallCard from "@/components/ai/ToolCallCard";
+import {
+  IconArrowUp,
+  IconCheck,
+  IconChevronDown,
+  IconClose,
+  IconCube,
+  IconPaperclip,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconStop,
+} from "@/components/shell/icons";
+import {
+  AiError,
+  cancelAiChat,
+  createAiSession,
+  decideAiApproval,
+  getAiModels,
+  getAiSession,
+  getAiSettings,
+  listAiSessions,
+  patchAiSession,
+  streamAiChat,
+  updateAiSettings,
+  updateAiWorkspace,
+} from "@/lib/ai/client";
+import type {
+  AiMessage,
+  AiModel,
+  AiSessionData,
+  AiSessionSummary,
+  AiTodo,
+  AiToolCall,
+  AiWorkspace,
+} from "@/lib/ai/types";
+import { useWorkbench } from "@/lib/workbench";
+
+interface StreamState {
+  text: string;
+  reasoning: string;
+  tools: AiToolCall[];
+}
+
+const EMPTY_STREAM: StreamState = { text: "", reasoning: "", tools: [] };
+const SUGGESTIONS = [
+  "检查这个模型能不能打印",
+  "把最小壁厚改到 3 mm",
+  "排 8 件到热床",
+  "解释一下当前模型的参数",
+];
+
+function messageOf(error: unknown): string {
+  if (error instanceof AiError) {
+    return error.hint ? `${error.message}（${error.hint}）` : error.message;
+  }
+  return error instanceof Error ? error.message : "AI 请求失败";
+}
+
+function todoGlyph(status: AiTodo["status"]): string {
+  if (status === "done") return "✓";
+  if (status === "in_progress") return "▸";
+  if (status === "blocked") return "!";
+  return "·";
+}
+
+function relativeTime(seconds: number): string {
+  const diff = Math.max(0, Date.now() / 1000 - seconds);
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  const date = new Date(seconds * 1000);
+  return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function Reasoning({ text, active, open }: { text: string; active: boolean; open: boolean }) {
+  if (!text.trim()) return null;
+  return (
+    <details
+      open={open}
+      className="rounded-kerf-md border border-kerf-line bg-kerf-card px-3 py-2 text-[11px] text-kerf-muted"
+    >
+      <summary className="cursor-pointer select-none">
+        思考过程 · {text.length} 字{active ? " · 进行中" : ""}
+      </summary>
+      <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words leading-5">
+        {text}
+      </p>
+    </details>
+  );
+}
+
+function AssistantBlock({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex gap-3">
+      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-kerf-sm border border-kerf-line bg-kerf-card text-kerf-muted">
+        <IconCube className="h-3.5 w-3.5" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-2">{children}</div>
+    </div>
+  );
+}
+
+function EmptyState({ onPick }: { onPick: (text: string) => void }) {
+  return (
+    <div className="mx-auto w-full max-w-[520px] text-center">
+      <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-kerf-xl border border-kerf-line bg-kerf-card text-kerf-muted">
+        <IconCube className="h-5 w-5" />
+      </span>
+      <p className="mt-5 text-[26px] font-semibold leading-tight tracking-tight text-kerf-fg">
+        我们要构建什么？
+      </p>
+      <p className="mx-auto mt-2 max-w-[420px] text-[12.5px] leading-6 text-kerf-muted">
+        KERF AI 会先读取当前工作区，再改源码、渲染模型、排盘或检查可打印性。
+      </p>
+      <div className="mt-6 grid grid-cols-1 gap-2 text-left sm:grid-cols-2">
+        {SUGGESTIONS.map((suggestion, index) => (
+          <button
+            key={suggestion}
+            type="button"
+            onClick={() => onPick(suggestion)}
+            className="group flex items-center gap-2.5 rounded-kerf-lg border border-kerf-line bg-kerf-card px-3.5 py-3 text-left text-[12px] text-kerf-muted transition hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg"
+          >
+            <span className="kerf-mono text-[9px] text-kerf-faint">
+              {String(index + 1).padStart(2, "0")}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{suggestion}</span>
+            <span className="text-[11px] text-kerf-faint transition group-hover:text-kerf-fg">›</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function AiPanel({ onClose }: { onClose: () => void }) {
+  const workbench = useWorkbench();
+  const [models, setModels] = useState<AiModel[]>([]);
+  const [modelId, setModelId] = useState("");
+  const [approvalMode, setApprovalMode] = useState<"auto" | "manual">("auto");
+  const [sessions, setSessions] = useState<AiSessionSummary[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionTitle, setSessionTitle] = useState("");
+  const [messages, setMessages] = useState<AiMessage[]>([]);
+  const [todos, setTodos] = useState<AiTodo[]>([]);
+  const [workspace, setWorkspace] = useState<AiWorkspace | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [booting, setBooting] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [stream, setStream] = useState<StreamState>(EMPTY_STREAM);
+  const [showReasoning, setShowReasoning] = useState(true);
+  const [input, setInput] = useState("");
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  const sessionIdRef = useRef<string | null>(null);
+  const streamRef = useRef<StreamState>(EMPTY_STREAM);
+  const flushTimer = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const bootedRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  function setStreamNow(next: StreamState) {
+    streamRef.current = next;
+    setStream(next);
+  }
+
+  function pushStream(update: (previous: StreamState) => StreamState) {
+    streamRef.current = update(streamRef.current);
+    if (flushTimer.current !== null) return;
+    flushTimer.current = window.setTimeout(() => {
+      flushTimer.current = null;
+      const snapshot = streamRef.current;
+      setStream({ ...snapshot, tools: [...snapshot.tools] });
+    }, 60);
+  }
+
+  function flushStream() {
+    if (flushTimer.current !== null) {
+      window.clearTimeout(flushTimer.current);
+      flushTimer.current = null;
+    }
+    const snapshot = streamRef.current;
+    setStream({ ...snapshot, tools: [...snapshot.tools] });
+  }
+
+  function applySession(data: AiSessionData) {
+    sessionIdRef.current = data.session.id;
+    setSessionId(data.session.id);
+    setSessionTitle(data.session.title);
+    setMessages(data.messages);
+    setTodos(data.todos);
+    setWorkspace(data.workspace);
+    setApprovalMode(data.session.approvalMode);
+    if (data.session.model) setModelId(data.session.model);
+    setError(null);
+  }
+
+  async function refreshSessions() {
+    try {
+      const list = await listAiSessions();
+      setSessions(list);
+      const current = list.find((item) => item.id === sessionIdRef.current);
+      if (current) setSessionTitle(current.title);
+    } catch {
+      // 会话列表刷新失败不影响当前对话
+    }
+  }
+
+  async function bootstrap() {
+    if (running) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [modelList, settings, recent] = await Promise.all([
+        getAiModels(),
+        getAiSettings(),
+        listAiSessions(),
+      ]);
+      setModels(modelList);
+      const preferred =
+        (settings.model && modelList.some((item) => item.id === settings.model)
+          ? settings.model
+          : modelList.find((item) => item.available)?.id) ?? "";
+      setModelId(preferred);
+      if (modelList.length === 0) {
+        setNotice("未发现可用模型：启动 Ollama，或在 sidecar 设置里配置 OpenAI 兼容端点。");
+      }
+      setApprovalMode(settings.approvalMode);
+      setSessions(recent);
+      if (recent.length > 0) {
+        applySession(await getAiSession(recent[0].id));
+      } else {
+        const data = await createAiSession();
+        applySession(data);
+        setSessions([data.session]);
+      }
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadSession(id: string) {
+    if (running || booting) return;
+    if (id === sessionIdRef.current) return;
+    setBooting(true);
+    setNotice(null);
+    try {
+      const data = await getAiSession(id);
+      applySession(data);
+      setStreamNow(EMPTY_STREAM);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBooting(false);
+    }
+  }
+
+  async function newSession() {
+    if (running || booting) return;
+    setBooting(true);
+    setNotice(null);
+    try {
+      const data = await createAiSession();
+      applySession(data);
+      setSessions((previous) => [data.session, ...previous.filter((item) => item.id !== data.session.id)]);
+      setStreamNow(EMPTY_STREAM);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBooting(false);
+    }
+  }
+
+  async function reloadModels() {
+    try {
+      const list = await getAiModels();
+      setModels(list);
+      if (!modelId) {
+        setModelId(list.find((item) => item.available)?.id ?? "");
+      }
+      if (list.length === 0) {
+        setNotice("仍未发现可用模型：启动 Ollama 后刷新，或配置 OpenAI 兼容端点。");
+      }
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  }
+
+  function chooseModel(next: string) {
+    setModelId(next);
+    void updateAiSettings({ model: next }).catch(() => undefined);
+    const id = sessionIdRef.current;
+    if (id) void patchAiSession(id, { model: next }).catch(() => undefined);
+  }
+
+  function toggleApproval() {
+    const next = approvalMode === "auto" ? "manual" : "auto";
+    setApprovalMode(next);
+    void updateAiSettings({ approvalMode: next }).catch(() => undefined);
+    const id = sessionIdRef.current;
+    if (id) void patchAiSession(id, { approvalMode: next }).catch(() => undefined);
+  }
+
+  async function stop() {
+    abortRef.current?.abort();
+    const id = sessionIdRef.current;
+    if (id) await cancelAiChat(id).catch(() => undefined);
+    setNotice("已停止本次生成。");
+  }
+
+  async function decide(call: AiToolCall, decision: "approve" | "deny") {
+    try {
+      await decideAiApproval(call.id, decision);
+      pushStream((previous) => ({
+        ...previous,
+        tools: previous.tools.map((item) =>
+          item.id === call.id
+            ? { ...item, status: decision === "approve" ? "running" : "denied" }
+            : item,
+        ),
+      }));
+      flushStream();
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  }
+
+  async function syncCurrent() {
+    const scad = workbench.scad;
+    if (!scad || !sessionIdRef.current || syncing) return;
+    setSyncing(true);
+    setNotice(null);
+    try {
+      const result = await updateAiWorkspace(sessionIdRef.current, {
+        source: scad.source,
+        values: scad.values,
+        modelName: scad.modelName,
+        render: true,
+      });
+      setWorkspace(result.workspace);
+      setNotice(result.ok ? "已把当前模型同步给 AI。" : "已同步，但 sidecar 渲染失败。");
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function send() {
+    const text = input.trim();
+    if (!text || running) return;
+    if (!modelId) {
+      setError("还没有可用的模型。启动 Ollama 或在 sidecar 设置里配置端点后重试。");
+      return;
+    }
+
+    let activeId = sessionIdRef.current;
+    let delivered = false;
+    setInput("");
+    setError(null);
+    setNotice(null);
+    setShowReasoning(true);
+
+    try {
+      if (!activeId) {
+        const created = await createAiSession();
+        applySession(created);
+        setApprovalMode(approvalMode);
+        setSessions((previous) => [created.session, ...previous]);
+        activeId = created.session.id;
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setRunning(true);
+      setStreamNow(EMPTY_STREAM);
+
+      for await (const event of streamAiChat(
+        activeId,
+        { message: text, model: modelId || undefined, approvalMode },
+        controller.signal,
+      )) {
+        switch (event.type) {
+          case "message.created": {
+            const message = event.message as AiMessage;
+            if (message.role === "user") {
+              delivered = true;
+              setMessages((previous) => [...previous, message]);
+            }
+            break;
+          }
+          case "message.delta": {
+            const delta = typeof event.delta === "string" ? event.delta : "";
+            const reasoning = typeof event.reasoning === "string" ? event.reasoning : "";
+            if (delta || reasoning) {
+              pushStream((previous) => ({
+                ...previous,
+                text: previous.text + delta,
+                reasoning: previous.reasoning + reasoning,
+              }));
+            }
+            break;
+          }
+          case "tool.started":
+          case "tool.pending":
+          case "tool.finished": {
+            const call = event.call as AiToolCall;
+            pushStream((previous) => {
+              const tools = [...previous.tools];
+              const index = tools.findIndex((item) => item.id === call.id || item.toolCallId === call.toolCallId);
+              if (index >= 0) tools[index] = call;
+              else tools.push(call);
+              return { ...previous, tools };
+            });
+            flushStream();
+            break;
+          }
+          case "workspace.updated": {
+            setWorkspace(event.workspace as AiWorkspace);
+            break;
+          }
+          case "todo.updated": {
+            setTodos((event.todos as AiTodo[]) ?? []);
+            break;
+          }
+          case "message.completed": {
+            const message = event.message as AiMessage;
+            setMessages((previous) => [...previous, message]);
+            if (event.todos) setTodos(event.todos as AiTodo[]);
+            if (event.workspace) setWorkspace(event.workspace as AiWorkspace);
+            setStreamNow(EMPTY_STREAM);
+            setShowReasoning(false);
+            void refreshSessions();
+            break;
+          }
+          case "error": {
+            const message = typeof event.message === "string" ? event.message : "AI 执行失败";
+            const hint = typeof event.hint === "string" ? event.hint : "";
+            setError(hint ? `${message}（${hint}）` : message);
+            break;
+          }
+          case "notice": {
+            setNotice(typeof event.message === "string" ? event.message : "");
+            break;
+          }
+          default:
+            break;
+        }
+      }
+    } catch (cause) {
+      if (abortRef.current?.signal.aborted) {
+        setNotice("已停止本次生成。");
+      } else {
+        setError(messageOf(cause));
+        if (!delivered) setInput(text);
+      }
+    } finally {
+      if (flushTimer.current !== null) {
+        window.clearTimeout(flushTimer.current);
+        flushTimer.current = null;
+      }
+      setRunning(false);
+      abortRef.current = null;
+      setShowReasoning(false);
+    }
+  }
+
+  useEffect(() => {
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+    void bootstrap();
+    return () => {
+      abortRef.current?.abort();
+      const id = sessionIdRef.current;
+      if (id) void cancelAiChat(id).catch(() => undefined);
+      if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [messages, stream.text, stream.tools.length, todos]);
+
+  useEffect(() => {
+    const element = inputRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 176)}px`;
+  }, [input]);
+
+  const doneTodos = todos.filter((todo) => todo.status === "done").length;
+  const render = workspace?.render;
+  const connected = !loading && Boolean(sessionId);
+  const busy = running || booting;
+  const hasStream = Boolean(stream.text || stream.reasoning || stream.tools.length || running);
+  const showEmpty = !loading && messages.length === 0 && !hasStream;
+  const filteredSessions = query.trim()
+    ? sessions.filter((item) => item.title.toLowerCase().includes(query.trim().toLowerCase()))
+    : sessions;
+
+  function pickSuggestion(text: string) {
+    setInput(text);
+    inputRef.current?.focus();
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-stretch justify-center md:items-center md:p-4 lg:p-6">
+      <button
+        type="button"
+        aria-label="关闭 AI 窗口"
+        onClick={onClose}
+        className="kerf-scrim absolute inset-0"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="KERF AI"
+        className="kerf-pop kerf-window-in relative flex h-full w-full flex-col overflow-hidden border-kerf-line bg-kerf-bg md:h-[min(840px,calc(100vh-32px))] md:max-w-[1140px] md:rounded-kerf-3xl md:border"
+      >
+        <div className="flex min-h-0 flex-1">
+          <aside className="hidden w-[272px] shrink-0 flex-col border-r border-kerf-line bg-kerf-alt/70 lg:flex">
+            <div className="flex h-14 shrink-0 items-center gap-2 border-b border-kerf-line px-4">
+              <span className="flex h-7 w-7 items-center justify-center rounded-kerf-sm bg-kerf-fg text-kerf-bg">
+                <IconCube className="h-4 w-4" />
+              </span>
+              <span className="kerf-mono text-[11px] font-semibold tracking-[0.2em] text-kerf-fg">
+                KERF AI
+              </span>
+              <span className="h-1.5 w-1.5 rounded-full bg-kerf-accent" />
+            </div>
+
+            <div className="shrink-0 p-3">
+              <button
+                type="button"
+                onClick={() => void newSession()}
+                disabled={busy}
+                className="flex h-9 w-full items-center justify-center gap-2 rounded-kerf-md border border-kerf-line bg-kerf-card text-[12px] text-kerf-fg transition hover:bg-kerf-hover disabled:opacity-40"
+              >
+                <IconPlus className="h-4 w-4" />
+                新对话
+              </button>
+            </div>
+
+            <div className="shrink-0 px-3">
+              <p className="kerf-mono px-2 pb-1.5 text-[9px] tracking-[0.18em] text-kerf-faint">工作区</p>
+              <div className="rounded-kerf-md border border-kerf-line bg-kerf-card px-3 py-2.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      workspace ? "bg-kerf-accent" : "bg-kerf-faint"
+                    }`}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-kerf-fg">
+                    {workspace?.modelName ?? "未连接"}
+                  </span>
+                  {render?.ok ? (
+                    <span className="kerf-mono shrink-0 text-[9px] text-kerf-faint">
+                      {render.triangleCount ?? 0} TRI
+                    </span>
+                  ) : null}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <span className="kerf-mono min-w-0 truncate text-[9px] text-kerf-faint">
+                    {render?.minWallMm != null
+                      ? `壁厚 ${render.minWallMm.toFixed(2)} mm`
+                      : workbench.scad
+                        ? "建模页有未同步的改动"
+                        : "未锚定模型"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void syncCurrent()}
+                    disabled={!workbench.scad || !sessionId || syncing || running}
+                    title={
+                      workbench.scad
+                        ? "把建模页当前源码和参数同步到 AI 工作区"
+                        : "建模页渲染后可将当前模型同步给 AI"
+                    }
+                    className="kerf-mono shrink-0 rounded-full border border-kerf-line px-2 py-0.5 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg disabled:opacity-40"
+                  >
+                    {syncing ? "同步中…" : "同步当前"}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 px-3 pt-3">
+              <div className="flex items-center gap-2 rounded-kerf-md border border-kerf-line bg-kerf-card px-2.5">
+                <IconSearch className="h-3.5 w-3.5 shrink-0 text-kerf-faint" />
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="搜索对话"
+                  className="h-8 min-w-0 flex-1 bg-transparent text-[11px] text-kerf-fg outline-none placeholder:text-kerf-faint"
+                />
+              </div>
+            </div>
+
+            <div className="kerf-no-scrollbar mt-1 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+              <p className="kerf-mono px-2 pb-1.5 pt-2.5 text-[9px] tracking-[0.18em] text-kerf-faint">
+                最近
+              </p>
+              {filteredSessions.length === 0 ? (
+                <p className="px-2 py-2 text-[11px] text-kerf-faint">
+                  {query ? "没有匹配的对话" : "还没有对话"}
+                </p>
+              ) : (
+                <div className="space-y-0.5">
+                  {filteredSessions.map((item) => {
+                    const active = item.id === sessionId;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => void loadSession(item.id)}
+                        disabled={busy}
+                        className={`flex w-full flex-col gap-0.5 rounded-kerf-md px-2.5 py-2 text-left transition disabled:opacity-60 ${
+                          active ? "bg-kerf-active" : "hover:bg-kerf-hover"
+                        }`}
+                      >
+                        <span
+                          className={`truncate text-[12px] ${
+                            active ? "text-kerf-fg" : "text-kerf-muted"
+                          }`}
+                        >
+                          {item.title}
+                        </span>
+                        <span className="kerf-mono truncate text-[9px] text-kerf-faint">
+                          {relativeTime(item.updatedAt)}
+                          {item.messageCount ? ` · ${item.messageCount} 条` : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 border-t border-kerf-line px-4 py-3">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    connected ? "bg-kerf-ok" : loading ? "bg-kerf-faint" : "bg-kerf-danger"
+                  }`}
+                />
+                <span className="kerf-mono min-w-0 flex-1 truncate text-[10px] text-kerf-muted">
+                  {loading ? "正在连接 sidecar…" : connected ? "本地 sidecar 已连接" : "sidecar 未连接"}
+                </span>
+                <span className="kerf-mono text-[9px] text-kerf-faint">ESC</span>
+              </div>
+            </div>
+          </aside>
+
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-kerf-bg">
+            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-kerf-line px-4 lg:px-5">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-kerf-xs bg-kerf-fg text-kerf-bg lg:hidden">
+                    <IconCube className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="kerf-mono hidden text-[9px] tracking-[0.18em] text-kerf-faint lg:inline">
+                    KERF AI
+                  </span>
+                  <span className="hidden h-3 w-px bg-kerf-line lg:block" />
+                </span>
+                <h2 className="min-w-0 truncate text-[13px] font-medium text-kerf-fg">
+                  {sessionTitle || "新对话"}
+                </h2>
+                {running ? (
+                  <span className="kerf-mono shrink-0 rounded-full border border-kerf-line px-2 py-0.5 text-[9px] text-kerf-muted">
+                    生成中
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <select
+                  value={sessionId ?? ""}
+                  onChange={(event) => void loadSession(event.target.value)}
+                  disabled={busy || sessions.length === 0}
+                  title={sessionTitle || "会话"}
+                  className="max-w-[136px] rounded-kerf-md border border-kerf-line bg-kerf-card px-2 py-1 text-[11px] text-kerf-fg outline-none lg:hidden"
+                >
+                  {sessions.length === 0 ? <option value="">新对话</option> : null}
+                  {sessions.map((item) => (
+                    <option key={item.id} value={item.id} className="bg-kerf-card text-kerf-fg">
+                      {item.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void newSession()}
+                  disabled={busy}
+                  title="新建对话"
+                  className="flex h-8 w-8 items-center justify-center rounded-kerf-md text-kerf-muted transition hover:bg-kerf-hover hover:text-kerf-fg disabled:opacity-40 lg:hidden"
+                >
+                  <IconPlus className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void reloadModels()}
+                  disabled={busy}
+                  title="刷新模型列表"
+                  className="flex h-8 w-8 items-center justify-center rounded-kerf-md text-kerf-muted transition hover:bg-kerf-hover hover:text-kerf-fg disabled:opacity-40"
+                >
+                  <IconRefresh className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  title="关闭（Esc）"
+                  className="flex h-8 w-8 items-center justify-center rounded-kerf-md text-kerf-muted transition hover:bg-kerf-hover hover:text-kerf-fg"
+                >
+                  <IconClose className="h-4 w-4" />
+                </button>
+              </div>
+            </header>
+
+            <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+              <div className="mx-auto flex min-h-full w-full max-w-[800px] flex-col px-4 py-5 lg:px-6">
+                {loading && messages.length === 0 ? (
+                  <div className="flex flex-1 items-center justify-center py-16">
+                    <p className="kerf-typing kerf-mono flex items-center gap-1.5 text-[11px] text-kerf-muted">
+                      <span>●</span>
+                      <span>●</span>
+                      <span>●</span>
+                      <span className="ml-2">正在连接 AI sidecar…</span>
+                    </p>
+                  </div>
+                ) : null}
+
+                {showEmpty ? (
+                  <div className="flex flex-1 items-center justify-center py-6">
+                    <EmptyState onPick={pickSuggestion} />
+                  </div>
+                ) : null}
+
+                {todos.length > 0 && !showEmpty ? (
+                  <div className="mb-5 rounded-kerf-lg border border-kerf-line bg-kerf-card px-3.5 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-medium text-kerf-fg">计划</span>
+                      <span className="kerf-mono text-[9px] text-kerf-faint">
+                        {doneTodos}/{todos.length}
+                      </span>
+                      <span className="ml-auto h-1 w-24 overflow-hidden rounded-full bg-kerf-line">
+                        <span
+                          className="block h-full rounded-full bg-kerf-accent transition-[width] duration-300"
+                          style={{ width: `${todos.length ? (doneTodos / todos.length) * 100 : 0}%` }}
+                        />
+                      </span>
+                    </div>
+                    <ul className="kerf-no-scrollbar mt-2 max-h-32 space-y-1 overflow-y-auto">
+                      {todos.map((todo) => (
+                        <li
+                          key={todo.id}
+                          className={`flex gap-1.5 text-[10px] leading-4 ${
+                            todo.status === "done"
+                              ? "text-kerf-faint line-through"
+                              : todo.status === "blocked"
+                                ? "text-kerf-danger"
+                                : todo.status === "in_progress"
+                                  ? "text-kerf-fg"
+                                  : "text-kerf-muted"
+                          }`}
+                        >
+                          <span className="kerf-mono w-3 shrink-0">{todoGlyph(todo.status)}</span>
+                          <span className="min-w-0 break-words">{todo.content}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {messages.length > 0 || hasStream ? (
+                  <div className="space-y-6 pb-2">
+                    {messages.map((message) =>
+                      message.role === "user" ? (
+                        <div key={message.id} className="flex justify-end">
+                          <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[18px_18px_6px_18px] bg-kerf-fg px-4 py-2.5 text-[13px] leading-6 text-kerf-bg">
+                            {message.content}
+                          </div>
+                        </div>
+                      ) : (
+                        <AssistantBlock key={message.id}>
+                          {message.reasoning ? (
+                            <Reasoning text={message.reasoning} active={false} open={false} />
+                          ) : null}
+                          {message.toolCalls?.map((call) => (
+                            <ToolCallCard key={call.id} call={call} />
+                          ))}
+                          {message.content ? <RichText text={message.content} /> : null}
+                        </AssistantBlock>
+                      ),
+                    )}
+
+                    {hasStream ? (
+                      <AssistantBlock>
+                        <Reasoning text={stream.reasoning} active={running} open={showReasoning} />
+                        {stream.tools.map((call) => (
+                          <ToolCallCard
+                            key={call.id}
+                            call={call}
+                            onApproval={
+                              call.status === "pending"
+                                ? (decision) => void decide(call, decision)
+                                : undefined
+                            }
+                          />
+                        ))}
+                        {stream.text ? (
+                          <RichText text={stream.text} />
+                        ) : (
+                          <p className="kerf-typing kerf-mono flex items-center gap-1 text-[11px] text-kerf-muted">
+                            <span>●</span>
+                            <span>●</span>
+                            <span>●</span>
+                            <span className="ml-2">正在思考</span>
+                          </p>
+                        )}
+                      </AssistantBlock>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="shrink-0 px-4 pb-4 lg:px-6">
+              <div className="mx-auto w-full max-w-[800px]">
+                {error ? (
+                  <div className="mb-2 flex items-start gap-2 rounded-kerf-md border border-kerf-danger/40 bg-kerf-danger/10 px-3 py-2">
+                    <p className="min-w-0 flex-1 text-[11px] leading-5 text-kerf-danger">{error}</p>
+                    {!sessionId ? (
+                      <button
+                        type="button"
+                        onClick={() => void bootstrap()}
+                        disabled={loading}
+                        className="kerf-mono shrink-0 rounded-full border border-kerf-danger/40 px-2 py-0.5 text-[9px] text-kerf-danger transition hover:bg-kerf-danger/10 disabled:opacity-40"
+                      >
+                        重试连接
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setError(null)}
+                      className="shrink-0 text-kerf-danger/70 transition hover:text-kerf-danger"
+                      aria-label="关闭错误提示"
+                    >
+                      <IconClose className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : null}
+
+                {notice ? (
+                  <div className="mb-2 flex items-center gap-2 rounded-kerf-md border border-kerf-line bg-kerf-card px-3 py-1.5">
+                    <p className="min-w-0 flex-1 text-[10px] text-kerf-muted">{notice}</p>
+                    <button
+                      type="button"
+                      onClick={() => setNotice(null)}
+                      className="shrink-0 text-kerf-faint transition hover:text-kerf-fg"
+                      aria-label="关闭提示"
+                    >
+                      <IconClose className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : null}
+
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void send();
+                  }}
+                >
+                  <div className="rounded-kerf-2xl border border-kerf-line bg-kerf-card p-1.5 transition focus-within:border-kerf-line-strong">
+                    <textarea
+                      ref={inputRef}
+                      rows={1}
+                      value={input}
+                      onChange={(event) => setInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          void send();
+                        }
+                      }}
+                      placeholder={running ? "生成中…可先输入，完成后再发送" : "随心输入，描述你想做的修改…"}
+                      className="kerf-no-scrollbar max-h-44 w-full resize-none bg-transparent px-3 pb-1 pt-2.5 text-[13.5px] leading-6 text-kerf-fg outline-none placeholder:text-kerf-faint"
+                    />
+                    <div className="flex items-center gap-1 px-0.5 pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => void syncCurrent()}
+                        disabled={!workbench.scad || !sessionId || syncing || running}
+                        title={
+                          workbench.scad
+                            ? "把建模页当前模型同步给 AI"
+                            : "建模页渲染后可将当前模型同步给 AI"
+                        }
+                        className="kerf-mono flex h-7 min-w-0 items-center gap-1 rounded-full border border-kerf-line px-2.5 text-[10px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg disabled:opacity-40"
+                      >
+                        <IconPaperclip className="h-3 w-3 shrink-0" />
+                        <span className="max-w-[120px] truncate">
+                          {syncing ? "同步中…" : workbench.scad?.modelName ?? "未锚定模型"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleApproval}
+                        disabled={running}
+                        title={
+                          approvalMode === "auto"
+                            ? "工具自动执行，可切换为手动审批"
+                            : "改写源码/参数前需要你批准"
+                        }
+                        className={`kerf-mono flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[10px] transition disabled:opacity-40 ${
+                          approvalMode === "manual"
+                            ? "border-kerf-warn/40 bg-kerf-warn/10 text-kerf-warn"
+                            : "border-kerf-line text-kerf-muted hover:border-kerf-line-strong hover:text-kerf-fg"
+                        }`}
+                      >
+                        <IconCheck className="h-3 w-3" />
+                        {approvalMode === "auto" ? "自动执行" : "帮我批准"}
+                      </button>
+                      <span className="ml-auto" />
+                      <span className="relative inline-flex shrink-0 items-center">
+                        <select
+                          value={modelId}
+                          onChange={(event) => chooseModel(event.target.value)}
+                          disabled={models.length === 0 || running}
+                          title="模型"
+                          className="kerf-mono max-w-[150px] appearance-none rounded-full border border-kerf-line bg-kerf-bg py-1.5 pl-2.5 pr-6 text-[10px] text-kerf-muted outline-none transition hover:border-kerf-line-strong disabled:opacity-50"
+                        >
+                          {models.length === 0 ? <option value="">未配置模型</option> : null}
+                          {models.map((model) => (
+                            <option
+                              key={model.id}
+                              value={model.id}
+                              className="bg-kerf-card text-kerf-fg"
+                            >
+                              {model.label}
+                              {model.available ? "" : "（不可用）"}
+                            </option>
+                          ))}
+                        </select>
+                        <IconChevronDown className="pointer-events-none absolute right-2 h-3 w-3 text-kerf-faint" />
+                      </span>
+                      {running ? (
+                        <button
+                          type="button"
+                          onClick={() => void stop()}
+                          title="停止生成"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-kerf-danger/40 text-kerf-danger transition hover:bg-kerf-danger/10"
+                        >
+                          <IconStop className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="submit"
+                          disabled={!input.trim() || !modelId || booting}
+                          title="发送（Enter）"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-kerf-accent text-kerf-accent-fg transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-30"
+                        >
+                          <IconArrowUp className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </form>
+                <p className="mt-2 hidden text-center text-[9px] text-kerf-faint sm:block">
+                  Enter 发送 · Shift+Enter 换行 · AI 读取并修改当前工作区
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

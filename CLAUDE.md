@@ -313,12 +313,14 @@ completed:
   - R3F 场景：220×220mm 热床 + OrbitControls + Assembly 渲染
   - /dev/preview 路由：拖入 STL/GLB 显示并输出 bbox/三角面/体积
   - 统一结构测试：STL 与 GLB 导入结果除 provenance 外完全一致
+  - 桌面安装包（SLATE 同款形式）：PyInstaller one-folder + pywebview 内嵌 FastAPI，Inno Setup 生成 installer/Kerf-Setup-<version>.exe
 in_progress: []
 blocked: []
 next_action: "人工在浏览器导入 samples/ 中的 STL/GLB 完成 P0 验收，再进入 P1"
 known_issues:
   - server/ai 与 P1/P2 相关代码已提前存在，但尚未经过阶段验收
   - AI agent 目前只有模拟测试，尚未做真实模型端到端验收
+  - 桌面壳实际使用 pywebview（与 SLATE 一致），与 §3 锁定的 Tauri 2 不一致，待人工定稿
 ```
 
 每次对话结束前更新本段。

@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import DevShell, { ToolButton, type DevStatusItem } from "@/components/shell/DevShell";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IDENTITY_MAT4, buildAssemblyFromMesh } from "@/lib/importers/common";
 import { AssemblySchema, type Assembly } from "@/lib/ir/types";
 import { extractScadParams, paramValues } from "@/lib/kernels/scad-params";
@@ -17,6 +17,7 @@ import { canPerform } from "@/lib/printers/state-machine";
 import type { PrinterKind, PrinterStatus } from "@/lib/printers/types";
 import { getModel, renderModel } from "@/lib/sidecar/client";
 import { reportToPrintability } from "@/lib/sidecar/report";
+import { ORIGIN_LABELS, setWorkbenchAssembly, useWorkbench, type WorkbenchOrigin } from "@/lib/workbench";
 
 interface PrinterView {
   status?: PrinterStatus;
@@ -31,7 +32,10 @@ const PRINTER_LABELS: Record<PrinterKind, string> = {
 };
 
 export default function PrintPage() {
-  const [assembly, setAssembly] = useState<Assembly | null>(null);
+  const workbench = useWorkbench();
+  const initial = useRef({ assembly: workbench.assembly, origin: workbench.origin }).current;
+  const [assembly, setAssembly] = useState<Assembly | null>(initial.assembly);
+  const [origin, setOrigin] = useState<WorkbenchOrigin | null>(initial.origin);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [plate, setPlate] = useState<PlateResult | null>(null);
   const [slice, setSlice] = useState<SliceResult | null>(null);
@@ -117,6 +121,8 @@ export default function PrintPage() {
       }));
       const eightUp = AssemblySchema.parse({ ...base, instances }) as Assembly;
       setAssembly(eightUp);
+      setOrigin("demo");
+      setWorkbenchAssembly(eightUp, "demo");
       await runPlate(eightUp);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "无法生成示例排盘");
@@ -126,10 +132,15 @@ export default function PrintPage() {
   }, [runPlate]);
 
   useEffect(() => {
-    void initialize();
+    if (initial.assembly) {
+      setBusy(null);
+      void runPlate(initial.assembly);
+    } else {
+      void initialize();
+    }
     void refreshPrinter("bambu");
     void refreshPrinter("moonraker");
-  }, [initialize, refreshPrinter]);
+  }, [initial.assembly, initialize, refreshPrinter, runPlate]);
 
   const runSlice = useCallback(async () => {
     if (!assembly) return;
@@ -205,6 +216,7 @@ export default function PrintPage() {
 
   const status: DevStatusItem[] = [
     { label: "BED", value: "220 × 220 MM" },
+    { label: "SOURCE", value: origin ? ORIGIN_LABELS[origin] : "—" },
     { label: "PLATE", value: plate?.ok ? `${plate.count} PCS` : "—" },
     {
       label: "GCODE",
@@ -225,6 +237,10 @@ export default function PrintPage() {
       eyebrow="P2"
       actions={
         <>
+          <ToolLink href="/dev/model">去建模</ToolLink>
+          <ToolButton onClick={() => void initialize()} disabled={busy !== null}>
+            载入示例
+          </ToolButton>
           <ToolButton onClick={() => assembly && void runPlate(assembly)} disabled={!assembly || busy !== null}>
             重新排盘
           </ToolButton>
@@ -235,77 +251,89 @@ export default function PrintPage() {
       }
       status={status}
     >
-      <div className="grid h-full min-h-0 grid-rows-[minmax(240px,1fr)_auto] xl:grid-cols-[minmax(0,1fr)_400px] xl:grid-rows-1">
-        <section className="relative flex min-h-0 items-center justify-center border-b border-neutral-800 p-6 xl:border-b-0 xl:border-r">
-          {loadError ? (
-            <p className="max-w-sm text-center text-sm text-red-400">{loadError}</p>
-          ) : (
-            <PlateSvg plate={plate} loading={busy === "load" || busy === "plate"} />
-          )}
-        </section>
+      <div className="h-full min-h-0 overflow-y-auto p-3 lg:p-5 xl:overflow-hidden">
+        <div className="flex flex-col gap-3 xl:grid xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_400px]">
+          <section className="relative flex min-h-[260px] shrink-0 items-center justify-center overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card p-6 xl:min-h-0">
+            {loadError ? (
+              <p className="max-w-sm text-center text-sm text-kerf-danger">{loadError}</p>
+            ) : (
+              <PlateSvg plate={plate} loading={busy === "load" || busy === "plate"} />
+            )}
+          </section>
 
-        <aside className="min-h-0 overflow-y-auto">
-          <div className="flex h-9 items-center justify-between border-b border-neutral-800 px-3">
-            <span className="text-[11px] text-neutral-300">流水线</span>
-            <span className="kerf-mono text-[9px] tracking-[0.14em] text-neutral-600">8-UP</span>
-          </div>
+          <aside className="kerf-no-scrollbar -mr-1 min-h-0 space-y-3 overflow-y-auto pr-1">
+            <section className="overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card">
+              <div className="flex h-10 items-center justify-between border-b border-kerf-line px-3.5">
+                <span className="text-[12px] font-medium text-kerf-fg">流水线</span>
+                <span className="kerf-mono rounded-full border border-kerf-line px-2 py-0.5 text-[9px] tracking-[0.14em] text-kerf-faint">
+                  8-UP
+                </span>
+              </div>
 
-          <div className="divide-y divide-neutral-900">
-            <Step
-              index="01"
-              label="装配"
-              value={assembly ? `${assembly.instances.length} 个实例 · ${assembly.name}` : "—"}
-            />
-            <Step
-              index="02"
-              label="排盘"
-              value={plate?.ok ? `${plate.count} 件 · 间距 ${plate.spacingMm} mm` : plate ? plate.error : "—"}
-              bad={plate ? !plate.ok : false}
-            />
-            <Step
-              index="03"
-              label="切片"
-              value={
-                slice?.ok
-                  ? `${slice.filename} · ${(slice.gcodeBytes / 1024).toFixed(1)} KB`
-                  : slice
-                    ? slice.error
-                    : "等待切片"
-              }
-              bad={slice ? !slice.ok : false}
-            />
-          </div>
+              <div className="divide-y divide-kerf-line/70">
+                <Step
+                  index="01"
+                  label="装配"
+                  value={assembly ? `${assembly.instances.length} 个实例 · ${assembly.name}` : "—"}
+                />
+                <Step
+                  index="02"
+                  label="排盘"
+                  value={
+                    plate?.ok
+                      ? `${plate.count} 件 · 间距 ${plate.spacingMm} mm`
+                      : plate
+                        ? plate.error
+                        : "—"
+                  }
+                  bad={plate ? !plate.ok : false}
+                />
+                <Step
+                  index="03"
+                  label="切片"
+                  value={
+                    slice?.ok
+                      ? `${slice.filename} · ${(slice.gcodeBytes / 1024).toFixed(1)} KB`
+                      : slice
+                        ? slice.error
+                        : "等待切片"
+                  }
+                  bad={slice ? !slice.ok : false}
+                />
+              </div>
 
-          {slice && !slice.ok ? (
-            <div className="border-b border-neutral-900 px-3 py-2">
-              <p className="text-[10px] leading-4 text-neutral-500">{slice.hint}</p>
-              {slice.stderrTail ? (
-                <pre className="kerf-mono mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all border border-neutral-900 p-2 text-[9px] leading-4 text-neutral-500">
-                  {slice.stderrTail}
-                </pre>
+              {slice && !slice.ok ? (
+                <div className="border-t border-kerf-line/70 px-3.5 py-2.5">
+                  <p className="text-[10px] leading-4 text-kerf-muted">{slice.hint}</p>
+                  {slice.stderrTail ? (
+                    <pre className="kerf-mono mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-kerf-sm bg-kerf-alt p-2 text-[9px] leading-4 text-kerf-muted">
+                      {slice.stderrTail}
+                    </pre>
+                  ) : null}
+                </div>
               ) : null}
-            </div>
-          ) : null}
+            </section>
 
-          <PrinterCard
-            kind="bambu"
-            view={printers.bambu}
-            busy={printerBusy === "bambu"}
-            remotePath={remotePaths.bambu}
-            onRefresh={() => void refreshPrinter("bambu")}
-            onAction={(action) => void runPrinterAction("bambu", action)}
-            onUpload={(file) => void uploadGcode("bambu", file)}
-          />
-          <PrinterCard
-            kind="moonraker"
-            view={printers.moonraker}
-            busy={printerBusy === "moonraker"}
-            remotePath={remotePaths.moonraker}
-            onRefresh={() => void refreshPrinter("moonraker")}
-            onAction={(action) => void runPrinterAction("moonraker", action)}
-            onUpload={(file) => void uploadGcode("moonraker", file)}
-          />
-        </aside>
+            <PrinterCard
+              kind="bambu"
+              view={printers.bambu}
+              busy={printerBusy === "bambu"}
+              remotePath={remotePaths.bambu}
+              onRefresh={() => void refreshPrinter("bambu")}
+              onAction={(action) => void runPrinterAction("bambu", action)}
+              onUpload={(file) => void uploadGcode("bambu", file)}
+            />
+            <PrinterCard
+              kind="moonraker"
+              view={printers.moonraker}
+              busy={printerBusy === "moonraker"}
+              remotePath={remotePaths.moonraker}
+              onRefresh={() => void refreshPrinter("moonraker")}
+              onAction={(action) => void runPrinterAction("moonraker", action)}
+              onUpload={(file) => void uploadGcode("moonraker", file)}
+            />
+          </aside>
+        </div>
       </div>
     </DevShell>
   );
@@ -314,21 +342,46 @@ export default function PrintPage() {
 function PlateSvg({ plate, loading }: { plate: PlateResult | null; loading: boolean }) {
   if (!plate) {
     return (
-      <p className="kerf-mono text-[11px] text-neutral-500">
+      <p className="kerf-mono text-[11px] text-kerf-muted">
         {loading ? "正在生成 8-up 排盘…" : "没有排盘数据"}
       </p>
     );
   }
   if (!plate.ok) {
-    return <p className="max-w-sm text-center text-sm text-red-400">{plate.error}</p>;
+    return <p className="max-w-sm text-center text-sm text-kerf-danger">{plate.error}</p>;
   }
   return (
     <svg viewBox="-6 -6 232 232" className="h-full max-h-[68vh] w-full max-w-[68vh]" role="img">
-      <rect x="0" y="0" width="220" height="220" fill="#000000" stroke="#333333" />
+      <rect
+        x="0"
+        y="0"
+        width="220"
+        height="220"
+        rx="4"
+        fill="var(--kerf-bg-alt)"
+        stroke="var(--kerf-line)"
+        strokeWidth="0.6"
+      />
       {Array.from({ length: 21 }, (_, index) => 10 * (index + 1)).map((position) => (
         <g key={position}>
-          <line x1={position} y1="0" x2={position} y2="220" stroke="#171717" strokeWidth="0.4" />
-          <line x1="0" y1={position} x2="220" y2={position} stroke="#171717" strokeWidth="0.4" />
+          <line
+            x1={position}
+            y1="0"
+            x2={position}
+            y2="220"
+            stroke="var(--kerf-line)"
+            strokeOpacity="0.6"
+            strokeWidth="0.4"
+          />
+          <line
+            x1="0"
+            y1={position}
+            x2="220"
+            y2={position}
+            stroke="var(--kerf-line)"
+            strokeOpacity="0.6"
+            strokeWidth="0.4"
+          />
         </g>
       ))}
       {plate.items.map((item, index) => (
@@ -338,15 +391,18 @@ function PlateSvg({ plate, loading }: { plate: PlateResult | null; loading: bool
             y={item.offsetMm[1]}
             width={item.widthMm}
             height={item.depthMm}
-            fill="#ffffff"
-            fillOpacity="0.9"
+            rx="2"
+            fill="var(--kerf-accent)"
+            fillOpacity="0.16"
+            stroke="var(--kerf-accent)"
+            strokeWidth="0.5"
           />
           <text
             x={item.offsetMm[0] + item.widthMm / 2}
             y={item.offsetMm[1] + item.depthMm / 2 + 1.5}
             textAnchor="middle"
             fontSize="5"
-            fill="#000000"
+            fill="var(--kerf-accent)"
             className="kerf-mono"
           >
             {index + 1}
@@ -369,11 +425,13 @@ function Step({
   bad?: boolean;
 }) {
   return (
-    <div className="flex items-start gap-3 px-3 py-3">
-      <span className="kerf-mono shrink-0 text-[9px] text-neutral-600">{index}</span>
+    <div className="flex items-start gap-3 px-3.5 py-3">
+      <span className="kerf-mono flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-kerf-line text-[9px] text-kerf-faint">
+        {index}
+      </span>
       <div className="min-w-0 flex-1">
-        <p className="text-[11px] text-neutral-300">{label}</p>
-        <p className={`kerf-mono mt-1 break-words text-[10px] leading-4 ${bad ? "text-red-400" : "text-neutral-500"}`}>
+        <p className="text-[11px] text-kerf-muted">{label}</p>
+        <p className={`kerf-mono mt-1 break-words text-[10px] leading-4 ${bad ? "text-kerf-danger" : "text-kerf-fg"}`}>
           {value}
         </p>
       </div>
@@ -400,16 +458,16 @@ function PrinterCard({
 }) {
   const status = view.status;
   return (
-    <div className="border-t border-neutral-800 px-3 py-3">
+    <section className="rounded-kerf-2xl border border-kerf-line bg-kerf-card px-3.5 py-3.5">
       <div className="flex items-center justify-between">
-        <span className="kerf-mono text-[10px] tracking-[0.16em] text-neutral-300">
+        <span className="kerf-mono text-[10px] tracking-[0.16em] text-kerf-fg">
           {PRINTER_LABELS[kind]}
         </span>
         <button
           type="button"
           onClick={onRefresh}
           disabled={busy}
-          className="kerf-mono text-[9px] text-neutral-600 hover:text-white disabled:opacity-40"
+          className="kerf-mono text-[9px] text-kerf-faint transition hover:text-kerf-accent disabled:opacity-40"
         >
           REFRESH
         </button>
@@ -418,18 +476,18 @@ function PrinterCard({
       {status ? (
         <>
           <div className="mt-2 flex items-center justify-between">
-            <span className="kerf-mono text-[10px] uppercase text-white">{status.state}</span>
-            <span className="kerf-mono text-[10px] text-neutral-400">
+            <span className="kerf-mono text-[10px] uppercase text-kerf-fg">{status.state}</span>
+            <span className="kerf-mono text-[10px] text-kerf-muted">
               {status.progressPct != null ? `${status.progressPct.toFixed(0)}%` : "—"}
             </span>
           </div>
-          <div className="mt-1 h-px w-full bg-neutral-800">
+          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-kerf-line">
             <div
-              className="h-px bg-white"
+              className="h-full rounded-full bg-kerf-accent transition-[width] duration-300"
               style={{ width: `${Math.min(100, Math.max(0, status.progressPct ?? 0))}%` }}
             />
           </div>
-          <div className="kerf-mono mt-2 grid grid-cols-2 gap-1 text-[9px] text-neutral-500">
+          <div className="kerf-mono mt-2 grid grid-cols-2 gap-1 text-[9px] text-kerf-muted">
             <span>NOZ {status.nozzleTempC ?? "—"} / {status.nozzleTargetC ?? "—"} °C</span>
             <span>BED {status.bedTempC ?? "—"} / {status.bedTargetC ?? "—"} °C</span>
             <span className="col-span-2 truncate">JOB {status.jobName ?? "—"}</span>
@@ -456,20 +514,20 @@ function PrinterCard({
           </div>
         </>
       ) : (
-        <p className="kerf-mono mt-2 text-[10px] leading-4 text-neutral-500">
+        <p className="kerf-mono mt-2 text-[10px] leading-4 text-kerf-muted">
           {view.error ?? "未连接"}
         </p>
       )}
 
       {view.error && status ? (
-        <p className="kerf-mono mt-1 text-[9px] leading-4 text-red-400">{view.error}</p>
+        <p className="kerf-mono mt-1 text-[9px] leading-4 text-kerf-danger">{view.error}</p>
       ) : null}
       {view.hint ? (
-        <p className="mt-1 text-[9px] leading-4 text-neutral-600">{view.hint}</p>
+        <p className="mt-1 text-[9px] leading-4 text-kerf-faint">{view.hint}</p>
       ) : null}
 
       <div className="mt-2 flex items-center gap-2">
-        <label className="kerf-mono cursor-pointer border border-neutral-800 px-2 py-1 text-[9px] text-neutral-400 hover:border-neutral-600 hover:text-white">
+        <label className="kerf-mono cursor-pointer rounded-full border border-kerf-line bg-kerf-alt px-2.5 py-1 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg">
           上传 G-CODE
           <input
             type="file"
@@ -483,16 +541,17 @@ function PrinterCard({
           />
         </label>
         {remotePath ? (
-          <span className="kerf-mono min-w-0 flex-1 truncate text-[9px] text-neutral-500">{remotePath}</span>
+          <span className="kerf-mono min-w-0 flex-1 truncate text-[9px] text-kerf-faint">{remotePath}</span>
         ) : null}
         <ToolButton
+          variant="primary"
           onClick={() => onAction("start")}
           disabled={busy || !remotePath || !status || !canPerform(status.state, "start")}
         >
           开始打印
         </ToolButton>
       </div>
-    </div>
+    </section>
   );
 }
 

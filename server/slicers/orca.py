@@ -7,11 +7,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from config import SERVER_ROOT
+from config import DATA_DIR
 from kernels.scad import KernelError, format_stderr
 from plate import PlateItem, build_3mf, gcode_filename, nest
 
-GCODE_DIR = Path(os.environ.get("KERF_GCODE_DIR", SERVER_ROOT / "data" / "gcode"))
+GCODE_DIR = Path(os.environ.get("KERF_GCODE_DIR", DATA_DIR / "gcode"))
 SLICE_TIMEOUT_SECONDS = 600
 
 

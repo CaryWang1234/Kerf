@@ -6,9 +6,9 @@ import re
 import sys
 from pathlib import Path
 
-from config import DATA_DIR
+from config import ASSETS_DIR
 
-DATA_PATH = DATA_DIR / "fasteners.json"
+DATA_PATH = ASSETS_DIR / "fasteners.json"
 SPEC_PATTERN = re.compile(r"^[Mm](?P<size>\d+(?:\.\d+)?)(?:[Xx](?P<length>\d+(?:\.\d+)?))?$")
 
 

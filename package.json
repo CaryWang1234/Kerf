@@ -1,6 +1,6 @@
 {
   "name": "kerf",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
     "predev": "node scripts/copy-monaco.mjs",
@@ -10,6 +10,8 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "package": "node scripts/package-desktop.mjs",
+    "package:app": "node scripts/package-desktop.mjs --no-installer",
     "sidecar": "python -m uv run --directory server uvicorn main:app --host 127.0.0.1 --port 8765 --reload",
     "sidecar:mcp": "python -m uv run --directory server python mcp_server.py",
     "pytest": "python -m uv run --directory server pytest -q"
@@ -18,6 +20,7 @@
     "@monaco-editor/react": "^4.7.0",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
+    "geist": "^1.8.2",
     "meshoptimizer": "^1.3.0",
     "monaco-editor": "^0.57.0",
     "next": "^15.5.28",

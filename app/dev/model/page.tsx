@@ -3,7 +3,8 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import ParamPanel from "@/components/params/ParamPanel";
-import DevShell, { ToolButton, type DevStatusItem } from "@/components/shell/DevShell";
+import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
+import { IconTerminal } from "@/components/shell/icons";
 import { buildAssemblyFromMesh } from "@/lib/importers/common";
 import type { Assembly } from "@/lib/ir/types";
 import { extractScadParams, paramValues, rewriteScadParam } from "@/lib/kernels/scad-params";
@@ -11,6 +12,7 @@ import type { ParamDef } from "@/lib/kernels/types";
 import { SidecarError, getDefaultModel, getHealth, renderModel } from "@/lib/sidecar/client";
 import { reportToPrintability } from "@/lib/sidecar/report";
 import type { SidecarHealth, SidecarReport } from "@/lib/sidecar/types";
+import { setWorkbenchAssembly, setWorkbenchScad } from "@/lib/workbench";
 
 const AssemblyViewer = dynamic(() => import("@/components/viewport/AssemblyViewer"), {
   ssr: false,
@@ -69,13 +71,15 @@ export default function ModelPage() {
           positions: Float32Array.from(result.mesh.positions),
           indices: Uint32Array.from(result.mesh.indices),
         };
-        setAssembly(
-          buildAssemblyFromMesh({
-            fileName: nextName,
-            format: "scad",
-            mesh,
-            printability: reportToPrintability(result.report),          }),
-        );
+        const nextAssembly = buildAssemblyFromMesh({
+          fileName: nextName,
+          format: "scad",
+          mesh,
+          printability: reportToPrintability(result.report),
+        });
+        setAssembly(nextAssembly);
+        setWorkbenchAssembly(nextAssembly, "model");
+        setWorkbenchScad({ modelName: nextName, source: nextSource, values: nextValues });
         setReport(result.report);
         setDurationMs(result.durationMs);
         setError(null);
@@ -194,51 +198,56 @@ export default function ModelPage() {
           >
             重新渲染
           </ToolButton>
-          <ToolButton variant="primary" onClick={() => void initialize()}>
-            重置示例
-          </ToolButton>
+          <ToolButton onClick={() => void initialize()}>重置示例</ToolButton>
+          {assembly ? (
+            <ToolLink href="/dev/print" variant="primary">
+              去打印
+            </ToolLink>
+          ) : null}
         </>
       }
       status={status}
     >
-      <div className="flex h-full min-h-0 flex-col xl:grid xl:grid-cols-[minmax(320px,40%)_minmax(0,1fr)_300px]">
-        <div className="grid min-h-0 flex-1 grid-cols-2 border-b border-neutral-800 xl:contents">
-          <section className="flex min-h-0 min-w-0 flex-col border-r border-neutral-800">
-            <div className="flex h-9 shrink-0 items-center justify-between border-b border-neutral-800 px-3">
-              <span className="kerf-mono truncate text-[11px] text-neutral-300">{modelName}</span>
-              <span className="kerf-mono text-[9px] tracking-[0.18em] text-neutral-600">OPENSCAD</span>
+      <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 lg:p-5 xl:grid xl:grid-cols-[minmax(320px,38%)_minmax(0,1fr)_300px] xl:overflow-hidden">
+        <div className="flex flex-col gap-3 xl:contents">
+          <section className="flex h-[240px] min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-kerf-line px-3.5">
+              <span className="kerf-mono truncate text-[11px] text-kerf-fg">{modelName}</span>
+              <span className="kerf-mono rounded-full border border-kerf-line px-2 py-0.5 text-[9px] tracking-[0.14em] text-kerf-faint">
+                OPENSCAD
+              </span>
             </div>
             <div className="min-h-0 flex-1">
               <ScadEditor value={source} onChange={handleSourceChange} />
             </div>
           </section>
 
-          <section className="relative min-h-0 min-w-0 bg-black xl:border-r xl:border-neutral-800">
+          <section className="relative h-[260px] min-h-0 min-w-0 shrink-0 overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto">
             {assembly ? (
               <AssemblyViewer assembly={assembly} enableControls />
             ) : (
               <ViewerState phase={phase} onRetry={() => void initialize()} />
             )}
 
-            <span className="kerf-mono pointer-events-none absolute left-3 top-3 text-[9px] tracking-[0.18em] text-neutral-600">
+            <span className="kerf-mono pointer-events-none absolute left-4 top-4 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 text-[9px] tracking-[0.18em] text-kerf-faint backdrop-blur">
               220 × 220 MM · Z-UP
             </span>
 
             {phase === "rendering" && (
-              <div className="absolute inset-x-0 top-0 h-px animate-pulse bg-white/70" />
+              <div className="absolute inset-x-0 top-0 h-0.5 animate-pulse bg-kerf-accent/70" />
             )}
 
             {error && (
-              <div className="absolute inset-x-0 bottom-0 max-h-[72%] overflow-auto border-t border-neutral-800 bg-black p-3">
-                <p className="kerf-mono text-[9px] uppercase tracking-[0.18em] text-red-400">
+              <div className="absolute inset-x-4 bottom-4 max-h-[72%] overflow-auto rounded-kerf-lg border border-kerf-danger/40 bg-kerf-card p-3.5">
+                <p className="kerf-mono text-[9px] uppercase tracking-[0.18em] text-kerf-danger">
                   RENDER FAILED · {error.stage}
                 </p>
-                <p className="mt-1 text-xs leading-5 text-neutral-100">{error.error}</p>
+                <p className="mt-1 text-xs leading-5 text-kerf-fg">{error.error}</p>
                 {error.hint ? (
-                  <p className="mt-1 text-[11px] leading-5 text-neutral-500">{error.hint}</p>
+                  <p className="mt-1 text-[11px] leading-5 text-kerf-muted">{error.hint}</p>
                 ) : null}
                 {error.stderrTail ? (
-                  <pre className="kerf-mono mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all border border-neutral-900 p-2 text-[10px] leading-4 text-neutral-400">
+                  <pre className="kerf-mono mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-kerf-sm bg-kerf-alt p-2 text-[10px] leading-4 text-kerf-muted">
                     {error.stderrTail}
                   </pre>
                 ) : null}
@@ -247,10 +256,12 @@ export default function ModelPage() {
           </section>
         </div>
 
-        <aside className="flex h-[38%] min-h-[170px] shrink-0 flex-col overflow-hidden border-t border-neutral-800 xl:h-auto xl:min-h-0 xl:border-l xl:border-t-0">
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-neutral-800 px-3">
-            <span className="text-[11px] text-neutral-300">参数</span>
-            <span className="kerf-mono text-[9px] text-neutral-600">{params.length}</span>
+        <aside className="flex h-[280px] shrink-0 flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto xl:min-h-0">
+          <div className="flex h-10 shrink-0 items-center justify-between border-b border-kerf-line px-3.5">
+            <span className="text-[12px] font-medium text-kerf-fg">参数</span>
+            <span className="kerf-mono rounded-full border border-kerf-line px-2 py-0.5 text-[9px] text-kerf-faint">
+              {params.length}
+            </span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <ParamPanel
@@ -269,11 +280,12 @@ export default function ModelPage() {
 
 function InspectionPanel({ report }: { report: SidecarReport | null }) {
   return (
-    <div className="border-t border-neutral-800">
-      <div className="flex h-9 items-center border-b border-neutral-800 px-3">
-        <span className="text-[11px] text-neutral-300">检查</span>
+    <div className="border-t border-kerf-line">
+      <div className="flex h-10 items-center justify-between border-b border-kerf-line px-3.5">
+        <span className="text-[12px] font-medium text-kerf-fg">检查</span>
+        <span className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">SIDECAR</span>
       </div>
-      <dl className="divide-y divide-neutral-900">
+      <dl className="divide-y divide-kerf-line/70">
         <ReportRow label="MANIFOLD" value={report ? String(report.manifold) : "—"} bad={report ? !report.manifold : false} />
         <ReportRow label="WATERTIGHT" value={report ? String(report.watertight) : "—"} bad={report ? !report.watertight : false} />
         <ReportRow
@@ -285,9 +297,9 @@ function InspectionPanel({ report }: { report: SidecarReport | null }) {
         <ReportRow label="TRIANGLES" value={report ? report.triangleCount.toLocaleString("zh-CN") : "—"} />
       </dl>
       {report && report.issues.length > 0 ? (
-        <ul className="space-y-1 border-t border-neutral-900 px-3 py-2">
+        <ul className="space-y-1 border-t border-kerf-line/70 px-3 py-2">
           {report.issues.map((issue) => (
-            <li key={issue} className="text-[10px] leading-4 text-red-400">
+            <li key={issue} className="text-[10px] leading-4 text-kerf-danger">
               {issue}
             </li>
           ))}
@@ -299,9 +311,9 @@ function InspectionPanel({ report }: { report: SidecarReport | null }) {
 
 function ReportRow({ label, value, bad = false }: { label: string; value: string; bad?: boolean }) {
   return (
-    <div className="flex items-center justify-between px-3 py-2">
-      <dt className="kerf-mono text-[9px] tracking-[0.14em] text-neutral-600">{label}</dt>
-      <dd className={`kerf-mono text-[11px] ${bad ? "text-red-400" : "text-neutral-200"}`}>{value}</dd>
+    <div className="flex items-center justify-between px-3.5 py-2.5">
+      <dt className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">{label}</dt>
+      <dd className={`kerf-mono text-[11px] ${bad ? "text-kerf-danger" : "text-kerf-fg"}`}>{value}</dd>
     </div>
   );
 }
@@ -310,14 +322,19 @@ function ViewerState({ phase, onRetry }: { phase: Phase; onRetry: () => void }) 
   if (phase === "offline") {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
-        <p className="text-sm text-neutral-100">Sidecar 未连接</p>
-        <p className="max-w-sm text-xs leading-5 text-neutral-500">
+        <span className="flex h-11 w-11 items-center justify-center rounded-kerf-xl border border-kerf-line bg-kerf-alt text-kerf-muted">
+          <IconTerminal className="h-5 w-5" />
+        </span>
+        <p className="text-[15px] font-medium text-kerf-fg">Sidecar 未连接</p>
+        <p className="max-w-sm text-xs leading-5 text-kerf-muted">
           在项目根目录启动 Python sidecar，然后重试。
         </p>
-        <code className="kerf-mono border border-neutral-800 px-3 py-1.5 text-[11px] text-neutral-300">
+        <code className="kerf-mono rounded-full border border-kerf-line bg-kerf-alt px-3 py-1.5 text-[11px] text-kerf-muted">
           pnpm sidecar
         </code>
-        <ToolButton onClick={onRetry}>重试</ToolButton>
+        <ToolButton variant="primary" onClick={onRetry}>
+          重试
+        </ToolButton>
       </div>
     );
   }
@@ -326,7 +343,8 @@ function ViewerState({ phase, onRetry }: { phase: Phase; onRetry: () => void }) 
 
 function ViewerLoading({ label }: { label: string }) {
   return (
-    <div className="kerf-mono flex h-full items-center justify-center text-[11px] text-neutral-500">
+    <div className="kerf-mono flex h-full items-center justify-center gap-2 text-[11px] text-kerf-muted">
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-kerf-accent" />
       {label}
     </div>
   );

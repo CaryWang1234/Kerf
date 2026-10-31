@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ai.router import router as ai_router
-from config import EXAMPLES_DIR, SIDECAR_HOST, SIDECAR_PORT, find_openscad, openscad_version
+from config import (
+    EXAMPLES_DIR,
+    IS_FROZEN,
+    SIDECAR_HOST,
+    SIDECAR_PORT,
+    WEB_DIR,
+    find_openscad,
+    openscad_version,
+)
 from plate import nest, summarize_plate, wire_items
 from printers import bambu as bambu_printer
 from printers import moonraker as moonraker_printer
@@ -26,6 +37,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def static_cache_headers(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/_next/static/"):
+        response.headers["cache-control"] = "public, max-age=31536000, immutable"
+    return response
 
 
 class ParamsRequest(BaseModel):
@@ -178,5 +197,35 @@ def slice_plate(request: SliceRequest) -> dict:
         }
 
 
+if WEB_DIR.is_dir():
+    @app.get("/", include_in_schema=False)
+    def app_root() -> RedirectResponse:
+        return RedirectResponse("/dev/preview/")
+
+    # 必须放在所有 API 路由之后：桌面安装包由同一进程同时托管前端与接口。
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
 if __name__ == "__main__":
+    if _port_in_use(SIDECAR_HOST, SIDECAR_PORT):
+        print(
+            f"[kerf] 端口 {SIDECAR_PORT} 已被占用，Kerf sidecar 可能已经在运行。",
+            flush=True,
+        )
+        print(
+            f"[kerf] 打开 http://{SIDECAR_HOST}:{SIDECAR_PORT}/api/health 确认；"
+            "如需重启，先关闭旧的 sidecar 窗口。",
+            flush=True,
+        )
+        if IS_FROZEN and "--no-pause" not in sys.argv:
+            input("按回车键退出…")
+        raise SystemExit(1)
     uvicorn.run(app, host=SIDECAR_HOST, port=SIDECAR_PORT)

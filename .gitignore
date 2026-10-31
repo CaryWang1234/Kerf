@@ -2,6 +2,9 @@
 node_modules/
 .next/
 out/
+dist/
+build/
+installer/*.exe
 *.tsbuildinfo
 next-env.d.ts
 

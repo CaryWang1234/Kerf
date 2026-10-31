@@ -5,9 +5,12 @@ import type {
   SidecarRenderResult,
 } from "./types";
 
+// 桌面安装包构建时注入空字符串，让所有请求走同源（FastAPI 同时托管前端与 API）；开发态回落到 8765。
 const SIDECAR_URL = process.env.NEXT_PUBLIC_SIDECAR_URL ?? "http://127.0.0.1:8765";
 
 export const SIDECAR_BASE_URL = SIDECAR_URL;
+
+const SIDECAR_LABEL = SIDECAR_URL || "本地服务";
 
 export class SidecarError extends Error {
   readonly hint: string;
@@ -32,7 +35,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 180_000)
       },
     });
     if (!response.ok) {
-      throw new SidecarError(`sidecar 返回 HTTP ${response.status}`, `检查 ${SIDECAR_URL}`);
+      throw new SidecarError(`sidecar 返回 HTTP ${response.status}`, `检查 ${SIDECAR_LABEL}`);
     }
     return (await response.json()) as T;
   } catch (error) {
@@ -41,7 +44,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 180_000)
       throw new SidecarError("sidecar 请求超时", "检查渲染是否卡住");
     }
     throw new SidecarError(
-      `无法连接 sidecar（${SIDECAR_URL}）`,
+      `无法连接 sidecar（${SIDECAR_LABEL}）`,
       "在项目根目录运行 pnpm sidecar",
     );
   } finally {

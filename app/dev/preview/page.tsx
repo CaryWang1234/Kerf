@@ -2,14 +2,16 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type DragEvent } from "react";
-import DevShell, { ToolButton, type DevStatusItem } from "@/components/shell/DevShell";
+import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
+import { IconImport } from "@/components/shell/icons";
 import { ImportError, parseFile } from "@/lib/importers";
 import type { Assembly } from "@/lib/ir/types";
+import { setWorkbenchAssembly, setWorkbenchScad } from "@/lib/workbench";
 
 const AssemblyViewer = dynamic(() => import("@/components/viewport/AssemblyViewer"), {
   ssr: false,
   loading: () => (
-    <div className="kerf-mono flex h-full items-center justify-center text-[11px] text-neutral-500">
+    <div className="kerf-mono flex h-full items-center justify-center text-[11px] text-kerf-muted">
       正在加载 3D 视口…
     </div>
   ),
@@ -31,9 +33,12 @@ export default function PreviewPage() {
       console.log("[kerf] imported assembly", next);
       setAssembly(next);
       setFileName(file.name);
+      setWorkbenchAssembly(next, "import");
+      setWorkbenchScad(null);
     } catch (cause) {
       setAssembly(null);
       setFileName(null);
+      setWorkbenchAssembly(null);
       if (cause instanceof ImportError) {
         setError(`${cause.message}${cause.hint ? `（${cause.hint}）` : ""}`);
       } else {
@@ -93,6 +98,11 @@ export default function PreviewPage() {
           <ToolButton onClick={() => fileInputRef.current?.click()} disabled={busy}>
             {busy ? "解析中…" : "选择文件"}
           </ToolButton>
+          {assembly ? (
+            <ToolLink href="/dev/print" variant="primary">
+              去打印
+            </ToolLink>
+          ) : null}
           <input
             ref={fileInputRef}
             type="file"
@@ -108,52 +118,93 @@ export default function PreviewPage() {
       }
       status={status}
     >
-      <div
-        className="relative h-full"
-        onDrop={handleDrop}
-        onDragOver={handleDragOver}
-        onDragLeave={() => setDragActive(false)}
-      >
-        {assembly ? (
-          <AssemblyViewer assembly={assembly} enableControls />
-        ) : (
-          <div className="flex h-full items-center justify-center p-8">
-            <div className="w-full max-w-md border border-dashed border-neutral-800 p-10 text-center">
-              <p className="text-sm text-white">把 STL 或 GLB 拖到这里</p>
-              <p className="mt-2 text-xs leading-5 text-neutral-500">
-                也可以点右上角「选择文件」。STL 按 mm 原样导入，GLB 从米换算为 mm。
+      <div className="flex h-full min-h-0 flex-col p-3 lg:p-5">
+        <div
+          className={`relative min-h-0 flex-1 overflow-hidden rounded-kerf-2xl border bg-kerf-card transition ${
+            dragActive ? "border-kerf-accent" : "border-kerf-line"
+          }`}
+          onDrop={handleDrop}
+          onDragOver={handleDragOver}
+          onDragLeave={() => setDragActive(false)}
+        >
+          {assembly ? (
+            <AssemblyViewer assembly={assembly} enableControls />
+          ) : (
+            <div className="flex h-full items-center justify-center p-6">
+              <div className="w-full max-w-[460px] text-center">
+                <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-kerf-xl border border-kerf-line bg-kerf-alt/60 text-kerf-muted">
+                  <IconImport className="h-5 w-5" />
+                </span>
+                <p className="mt-5 text-[22px] font-semibold tracking-tight text-kerf-fg">
+                  导入一个零件
+                </p>
+                <p className="mx-auto mt-2 max-w-[340px] text-[12.5px] leading-6 text-kerf-muted">
+                  把 STL 或 GLB 拖到窗口任意位置。STL 按 mm 原样导入，GLB 从米换算为 mm。
+                </p>
+                <div className="mt-5 flex justify-center">
+                  <ToolButton
+                    variant="primary"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={busy}
+                  >
+                    {busy ? "解析中…" : "选择文件"}
+                  </ToolButton>
+                </div>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                  {["cube-10mm.stl", "cube-10mm.glb"].map((sample) => (
+                    <span
+                      key={sample}
+                      className="kerf-mono rounded-full border border-kerf-line bg-kerf-bg px-2.5 py-1 text-[9px] text-kerf-faint"
+                    >
+                      samples/{sample}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {assembly && fileName ? (
+            <div className="pointer-events-none absolute left-4 top-4 flex max-w-[60%] items-center gap-1.5 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 backdrop-blur">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-kerf-accent" />
+              <span className="kerf-mono truncate text-[10px] text-kerf-muted">{fileName}</span>
+            </div>
+          ) : null}
+
+          {assembly ? (
+            <div className="pointer-events-none absolute right-4 top-4 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 backdrop-blur">
+              <span className="kerf-mono text-[9px] text-kerf-faint">Ctrl+I 让 AI 检查</span>
+            </div>
+          ) : null}
+
+          {assembly && part && sizeMm ? (
+            <div className="pointer-events-none absolute bottom-4 left-4 rounded-kerf-lg border border-kerf-line bg-kerf-card/90 px-4 py-3 backdrop-blur">
+              <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">BOUNDING BOX</p>
+              <p className="kerf-mono mt-1 text-sm text-kerf-fg">
+                {sizeMm[0].toFixed(1)} × {sizeMm[1].toFixed(1)} × {sizeMm[2].toFixed(1)} mm
+              </p>
+              <p className="kerf-mono mt-1 text-[10px] text-kerf-muted">
+                {part.canonicalMesh.triangleCount.toLocaleString("zh-CN")} TRI ·{" "}
+                {part.volumeCm3.toFixed(2)} CM³
               </p>
             </div>
-          </div>
-        )}
+          ) : null}
 
-        {assembly && part && sizeMm ? (
-          <div className="pointer-events-none absolute bottom-4 left-4 border border-neutral-800 bg-black px-4 py-3">
-            <p className="kerf-mono text-[9px] tracking-[0.18em] text-neutral-600">BOUNDING BOX</p>
-            <p className="kerf-mono mt-1 text-sm text-white">
-              {sizeMm[0].toFixed(1)} × {sizeMm[1].toFixed(1)} × {sizeMm[2].toFixed(1)} mm
-            </p>
-            <p className="kerf-mono mt-1 text-[10px] text-neutral-500">
-              {part.canonicalMesh.triangleCount.toLocaleString("zh-CN")} TRI ·{" "}
-              {part.volumeCm3.toFixed(2)} CM³
-            </p>
-          </div>
-        ) : null}
+          {dragActive ? (
+            <div className="pointer-events-none absolute inset-4 flex items-center justify-center rounded-kerf-xl border border-kerf-accent bg-kerf-accent-soft">
+              <p className="kerf-mono rounded-full bg-kerf-card px-4 py-2 text-[11px] tracking-[0.18em] text-kerf-accent">
+                DROP TO IMPORT
+              </p>
+            </div>
+          ) : null}
 
-        {dragActive ? (
-          <div className="pointer-events-none absolute inset-4 flex items-center justify-center border border-white">
-            <p className="kerf-mono bg-black px-4 py-2 text-[11px] tracking-[0.18em] text-white">
-              DROP TO IMPORT
-            </p>
-          </div>
-        ) : null}
-
-        {error ? (
-          <div className="absolute inset-x-4 bottom-4 border border-neutral-800 bg-black px-4 py-3">
-            <p className="kerf-mono text-[9px] tracking-[0.18em] text-red-400">IMPORT FAILED</p>
-            <p className="mt-1 text-xs leading-5 text-neutral-100">{error}</p>
-          </div>
-        ) : null}
+          {error ? (
+            <div className="absolute inset-x-4 bottom-4 rounded-kerf-lg border border-kerf-danger/40 bg-kerf-card px-3.5 py-3">
+              <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-danger">IMPORT FAILED</p>
+              <p className="mt-1 text-xs leading-5 text-kerf-fg">{error}</p>
+            </div>
+          ) : null}
+        </div>
       </div>
     </DevShell>
   );

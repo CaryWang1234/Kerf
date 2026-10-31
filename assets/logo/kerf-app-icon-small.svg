@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="40" fill="#000000"/>
+  <svg x="36.35" y="32" width="183.29" height="192" viewBox="48 44 160 167.6">
+    <defs>
+      <mask id="seams" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+        <path fill="#fff" d="M120 44 48 84V172L120 211.6Z"/>
+        <path fill="#fff" d="M136 44.4 208 84V172L136 211.6Z"/>
+        <path fill="none" stroke="#000" stroke-width="10" d="M48 84L120 120M208 84L136 120"/>
+      </mask>
+    </defs>
+    <g fill="#FFFFFF" mask="url(#seams)">
+      <path d="M120 44 48 84V172L120 211.6Z"/>
+      <path d="M136 44.4 208 84V172L136 211.6Z"/>
+    </g>
+  </svg>
+</svg>
