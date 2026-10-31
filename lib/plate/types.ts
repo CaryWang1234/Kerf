@@ -1,0 +1,63 @@
+import type { Assembly } from "@/lib/ir/types";
+
+export interface AssemblyWire {
+  id: string;
+  name: string;
+  units: "mm";
+  up: "Z";
+  parts: Array<{
+    id: string;
+    name: string;
+    material: { id: string };
+    canonicalMesh: { positions: number[]; indices: number[] };
+  }>;
+  instances: Array<{
+    id: string;
+    partId: string;
+    transform: number[];
+    qty: number;
+  }>;
+}
+
+export interface PlatePlacement {
+  instanceId: string;
+  materialId: string;
+  offsetMm: [number, number, number];
+  widthMm: number;
+  depthMm: number;
+  heightMm: number;
+}
+
+export interface PlateSuccess {
+  ok: true;
+  bedMm: number;
+  spacingMm: number;
+  items: PlatePlacement[];
+  count: number;
+  totalTriangles: number;
+}
+
+export interface SliceSuccess {
+  ok: true;
+  placements: Array<{
+    instanceId: string;
+    materialId: string;
+    offsetMm: [number, number, number];
+  }>;
+  filename: string;
+  gcodePath: string;
+  gcodeBytes: number;
+  durationMs: number;
+  stderrTail: string;
+}
+
+export interface PipelineFailure {
+  ok: false;
+  stage: string;
+  error: string;
+  hint: string;
+  stderrTail?: string;
+}
+
+export type PlateResult = PlateSuccess | PipelineFailure;
+export type SliceResult = SliceSuccess | PipelineFailure;
