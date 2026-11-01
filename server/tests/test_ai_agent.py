@@ -213,6 +213,35 @@ async def test_manual_approval_executes_and_pushes_workspace(session, fake_model
     assert events(frames, "run.finished")[0]["reason"] == "completed"
 
 
+async def test_irreversible_tool_needs_approval_even_in_auto(session, fake_model, monkeypatch):
+    """不可逆动作无条件确认：auto 模式也要弹审批，拒绝后不许执行（CLAUDE.md §8.5）。"""
+
+    async def deny(call_id: str, run) -> str:
+        return "deny"
+
+    monkeypatch.setattr(agent, "_wait_approval", deny)
+
+    executed = {"send": False}
+
+    async def fake_send(self, kind: str, gcodePath: str | None = None) -> dict:
+        executed["send"] = True
+        return {"ok": True}
+
+    monkeypatch.setattr(agent.ToolRunner, "send_to_printer", fake_send)
+    script_completions(
+        monkeypatch,
+        completion(tool_calls=[tool_call("send_to_printer", {"kind": "bambu"})]),
+        completion("已取消发送。"),
+    )
+
+    frames = await run_chat(session["id"], approval_mode="auto")
+
+    assert events(frames, "tool.pending"), "auto 模式下不可逆动作也应进入待审批"
+    finished = events(frames, "tool.finished")[0]
+    assert finished["call"]["status"] == "denied"
+    assert executed["send"] is False
+
+
 async def test_cancel_stops_the_run(session, fake_model, monkeypatch):
     async def stream(model, messages, run):
         agent.cancel_session(session["id"])
@@ -391,3 +420,65 @@ async def test_stream_completion_maps_http_errors(monkeypatch):
     error = received[0][1]
     assert "HTTP 404" in error.message
     assert "Ollama" in error.hint
+
+
+async def test_task_mode_forces_stepwise_approval(session, fake_model, monkeypatch):
+    """任务模式跑的是整条闭环：即使前端传 auto，改写动作也要逐步确认。"""
+
+    async def deny(call_id: str, run) -> str:
+        return "deny"
+
+    monkeypatch.setattr(agent, "_wait_approval", deny)
+    executed = {"set_param": False}
+
+    def fake_set_param(self, name: str, value: float) -> dict:
+        executed["set_param"] = True
+        return {"ok": True}
+
+    monkeypatch.setattr(agent.ToolRunner, "set_param", fake_set_param)
+    script_completions(
+        monkeypatch,
+        completion(tool_calls=[tool_call("set_param", {"name": "wall", "value": 3})]),
+        completion("已停止。"),
+    )
+
+    frames = await run_chat(session["id"], approval_mode="auto", task_mode=True)
+
+    assert events(frames, "tool.pending"), "任务模式下改写动作应进入待审批"
+    assert events(frames, "tool.finished")[0]["call"]["status"] == "denied"
+    assert executed["set_param"] is False
+
+
+async def test_task_mode_prompt_asks_for_a_plan_first(session, fake_model, monkeypatch):
+    """任务模式不是换个说法：system prompt 里必须带上「先列计划、逐步执行、停在确认」的约束。"""
+    seen = script_completions(monkeypatch, completion("好的。"))
+    frames = await run_chat(session["id"], task_mode=True)
+
+    assert events(frames, "run.finished")
+    system_prompt = seen[0][0]["content"]
+    assert seen[0][0]["role"] == "system"
+    assert "任务模式" in system_prompt
+    assert "todo_manage(action=init)" in system_prompt
+
+
+async def test_plain_run_has_no_task_brief(session, fake_model, monkeypatch):
+    seen = script_completions(monkeypatch, completion("好的。"))
+    await run_chat(session["id"])
+
+    assert "任务模式" not in seen[0][0]["content"]
+
+
+def test_snapshot_slice_path_reaches_the_prompt():
+    """打印页切完的产物靠快照里的路径交给 send_to_printer，缺了路径闭环就断了。"""
+    lines = agent._context_lines(
+        {
+            "slice": {
+                "ok": True,
+                "file": "holder.gcode",
+                "printTime": "1h20m",
+                "path": "C:/kerf/gcode/holder.gcode",
+            }
+        }
+    )
+    assert "holder.gcode" in lines
+    assert "C:/kerf/gcode/holder.gcode" in lines

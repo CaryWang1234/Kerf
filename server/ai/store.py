@@ -37,7 +37,8 @@ def init_db() -> None:
                 updated_at REAL NOT NULL,
                 approval_mode TEXT NOT NULL DEFAULT 'auto',
                 model TEXT NOT NULL DEFAULT '',
-                workspace_json TEXT NOT NULL
+                workspace_json TEXT NOT NULL,
+                context_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
@@ -65,6 +66,12 @@ def init_db() -> None:
                 ON todos(session_id, position, created_at);
             """
         )
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(sessions)")}
+        if "context_json" not in columns:
+            # 老库补列：工作台快照字段是后加的
+            connection.execute(
+                "ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'"
+            )
 
 
 def default_workspace() -> dict:
@@ -104,7 +111,22 @@ def _session_row(row: sqlite3.Row) -> dict:
         "approvalMode": row["approval_mode"],
         "model": row["model"],
         "workspace": json.loads(row["workspace_json"]),
+        "context": _context_of(row),
     }
+
+
+def _context_of(row: sqlite3.Row) -> dict:
+    try:
+        keys = row.keys()
+    except AttributeError:
+        return {}
+    if "context_json" not in keys:
+        return {}
+    try:
+        value = json.loads(row["context_json"] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def get_session(session_id: str) -> dict | None:
@@ -130,6 +152,7 @@ def list_sessions() -> list[dict]:
             ).fetchone()[0]
             session = _session_row(row)
             session.pop("workspace", None)
+            session.pop("context", None)
             session["preview"] = (last["content"][:80] if last else "")
             session["messageCount"] = int(count)
             sessions.append(session)
@@ -247,6 +270,20 @@ def save_workspace(session_id: str, workspace: dict) -> None:
         )
 
 
+def save_context(session_id: str, context: dict) -> None:
+    """前端工作台快照：页面状态、切片结果、BOM 缺口等，供 system prompt 渲染。"""
+    with _connect() as connection:
+        connection.execute(
+            "UPDATE sessions SET context_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(context, ensure_ascii=False), time.time(), session_id),
+        )
+
+
+def load_context(session_id: str) -> dict:
+    session = get_session(session_id)
+    return (session or {}).get("context") or {}
+
+
 def mesh_path(session_id: str) -> Path:
     return MESH_DIR / f"{session_id}.json"
 
@@ -296,6 +333,7 @@ def session_payload(session_id: str) -> dict | None:
     return {
         "session": {key: value for key, value in session.items() if key != "workspace"},
         "workspace": workspace,
+        "context": session.get("context") or {},
         "messages": list_messages(session_id),
         "todos": list_todos(session_id),
     }

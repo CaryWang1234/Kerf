@@ -11,9 +11,11 @@ import httpx
 
 from ai import store
 from ai.config import ModelUnavailable, resolve_model
-from ai.tools import MUTATING_TOOLS, TOOL_META, TOOL_SPECS, ToolRunner
+from ai.tools import CONFIRM_TOOLS, MUTATING_TOOLS, TOOL_META, TOOL_SPECS, ToolRunner
 
 MAX_ROUNDS = 8
+# 任务模式要跑完「改源码→渲染→检查→排盘→切片→发送」整条链，8 轮不够用
+MAX_TASK_ROUNDS = 16
 APPROVAL_TIMEOUT_SECONDS = 900
 RUNS: dict[str, dict] = {}
 APPROVALS: dict[str, dict] = {}
@@ -107,7 +109,79 @@ def _printer_lines() -> str:
     return "\n".join(lines)
 
 
-def build_system_prompt(session: dict, workspace: dict, model: dict, approval_mode: str) -> str:
+def _context_lines(context: dict) -> str:
+    """把前端上报的工作台快照渲染成提示词片段；只认已知字段，其余忽略。"""
+    if not context:
+        return "（前端尚未上报快照）"
+    lines: list[str] = []
+    if context.get("page"):
+        origin = context.get("origin")
+        lines.append(f"当前页面：{context['page']}" + (f"（来源 {origin}）" if origin else ""))
+    if context.get("phase"):
+        lines.append(f"页面阶段：{context['phase']}")
+    assembly = context.get("assembly")
+    if isinstance(assembly, dict):
+        detail = f"装配：{assembly.get('name')}，零件 {assembly.get('parts')} / 实例 {assembly.get('instances')}"
+        if assembly.get("sizeMm"):
+            detail += f"，尺寸 {assembly['sizeMm']} mm"
+        if assembly.get("triangles") is not None:
+            detail += f"，{assembly['triangles']} 三角面"
+        lines.append(detail)
+    if context.get("issues"):
+        lines.append("可打印性问题：" + "；".join(str(item) for item in context["issues"][:6]))
+    if context.get("renderError"):
+        lines.append(f"页面最近一次错误：{context['renderError']}")
+    params = context.get("params")
+    if isinstance(params, list) and params:
+        lines.append(
+            "页面参数："
+            + "，".join(
+                f"{item.get('name')}={item.get('value')}" for item in params[:12] if isinstance(item, dict)
+            )
+        )
+    bom = context.get("bom")
+    if isinstance(bom, dict):
+        for key, label in (("printable", "BOM 需打印"), ("purchased", "BOM 需采购")):
+            rows = bom.get(key) or []
+            if rows:
+                lines.append(
+                    label
+                    + "："
+                    + "；".join(
+                        f"{row.get('name')}×{row.get('qty')}" for row in rows[:8] if isinstance(row, dict)
+                    )
+                )
+    slicer = context.get("slicer")
+    if isinstance(slicer, dict) and slicer:
+        lines.append(
+            "切片设置："
+            + "，".join(f"{key}={value}" for key, value in slicer.items() if value is not None)
+        )
+    plate = context.get("plate")
+    if isinstance(plate, dict):
+        lines.append(f"排盘：{plate.get('count')} 件 / 热床 {plate.get('bedMm')} mm")
+    result = context.get("slice")
+    if isinstance(result, dict):
+        if result.get("ok"):
+            lines.append(
+                f"切片产物：{result.get('file')}，预计 {result.get('printTime')}"
+                + (f"，路径 {result['path']}" if result.get("path") else "")
+            )
+        else:
+            lines.append(f"切片失败：{result.get('error') or '未知原因'}")
+    printers = context.get("printers")
+    if isinstance(printers, dict) and printers:
+        lines.append("打印机：" + "，".join(f"{key}={value}" for key, value in printers.items()))
+    return "\n".join(lines) if lines else "（快照已上报，但没有可展示的字段）"
+
+
+def build_system_prompt(
+    session: dict,
+    workspace: dict,
+    model: dict,
+    approval_mode: str,
+    task_mode: bool = False,
+) -> str:
     params = workspace.get("params") or []
     values = workspace.get("values") or {}
     param_lines = []
@@ -135,6 +209,17 @@ def build_system_prompt(session: dict, workspace: dict, model: dict, approval_mo
     plate = workspace.get("plate")
     plate_line = f"已排盘 {plate.get('count')} 件" if plate else "尚未排盘。"
 
+    task_line = ""
+    if task_mode:
+        task_line = (
+            "\n任务模式（本轮）：这是一个要执行到底的任务，不是一句问答。\n"
+            "- 第一动作：用 todo_manage(action=init) 写出 3-6 步计划，按规则 5 的闭环顺序，跳过不适用的步骤。\n"
+            "- 每做完一步立刻 todo_manage(action=update)；某步失败就把它的 status 置 blocked，"
+            "停下来说明缺什么，不要绕过它继续后面的步骤。\n"
+            "- 需要用户决定的环节（切片设置、发送打印）必须等确认，确认前不得声称进入下一步。\n"
+            "- 清单里还有非 done 项时，收尾不要写「已完成」。"
+        )
+
     return f"""你是 Kerf 的工程工作台 Agent。Kerf 用 OpenSCAD 建模，输出 mm 单位的三角网格，最终目标是排盘、切片并打印。
 
 当前会话：{session.get('title')}
@@ -148,14 +233,20 @@ def build_system_prompt(session: dict, workspace: dict, model: dict, approval_mo
 打印机：
 {_printer_lines()}
 
+工作台快照（前端实时上报的页面状态）：
+{_context_lines(session.get('context') or {})}
+{task_line}
+
 工具使用规则：
 1. 修改前先调用 get_workspace 了解源码与参数；只改单个数值优先 set_param，结构性修改用 set_scad_source。
 2. 每次修改源码或参数后，工具会自动重渲染；如需确认可再调用 render_model。必须以工具返回的几何数据为准。
 3. manifold=false、水密失败或 minWallMm < 0.8 时必须继续修改并重新渲染，不要直接宣布完成。
 4. 螺丝等标准件尺寸只能来自 lookup_fastener，禁止凭记忆编造。BOM 数量、体积和料号不得虚构。
-5. 不要声称已启动打印或已上传 G-code；当前没有打印执行工具，只能在用户明确要求时说明需要在打印管线页操作。
-6. 多步骤任务用 todo_manage 建清单，完成一项就更新状态。
-7. 回答使用简体中文，简洁、具体；给出关键尺寸和检查结果。不要输出大段源码，除非用户要求。"""
+5. 从想法到打印的闭环顺序：set_scad_source/set_param → render_model → inspect_model（问题清零为止）→ plan_plate → slice_model → send_to_printer。改切片设置前先 slicer_catalog 取可选项。
+6. send_to_printer 是不可逆动作，调用后必须由用户确认；被拒绝、超时或未确认时不得声称已开始打印，也不要用文字代替工具调用说"已发送"。
+7. 多步骤任务先用 todo_manage(action=init) 建清单，每完成一步立刻 update 状态；被打断或改方向时重建清单，不要留陈旧条目。
+8. 工作台快照描述的是用户此刻看到的界面；快照与工具结果冲突时以工具结果为准，但回答要针对快照里的真实状态，不要假设页面在别处。
+9. 回答使用简体中文，简洁、具体；给出关键尺寸和检查结果。不要输出大段源码，除非用户要求。"""
 
 
 def _history_for_llm(session_id: str) -> list[dict]:
@@ -380,6 +471,7 @@ async def chat_stream(
     message: str,
     model_id: str | None = None,
     approval_mode: str | None = None,
+    task_mode: bool = False,
 ) -> AsyncIterator[str]:
     run = _begin_run(session_id)
     assistant_text_parts: list[str] = []
@@ -394,7 +486,8 @@ async def chat_stream(
             return
 
         workspace = session["workspace"]
-        mode = approval_mode or session.get("approvalMode") or "auto"
+        # 任务模式=多步自动执行整条闭环，逐步确认才守得住「不可逆动作需人确认」这条红线
+        mode = "manual" if task_mode else (approval_mode or session.get("approvalMode") or "auto")
         if mode not in {"auto", "manual"}:
             mode = "auto"
         store.update_session(session_id, approval_mode=mode)
@@ -411,11 +504,12 @@ async def chat_stream(
         user_message = store.append_message(session_id, "user", message)
         yield frame({"type": "message.created", "message": user_message})
 
-        system_prompt = build_system_prompt(session, workspace, model, mode)
+        system_prompt = build_system_prompt(session, workspace, model, mode, task_mode)
         llm_messages = [{"role": "system", "content": system_prompt}] + _history_for_llm(session_id)
         runner = ToolRunner(session_id, workspace)
+        max_rounds = MAX_TASK_ROUNDS if task_mode else MAX_ROUNDS
 
-        for round_index in range(1, MAX_ROUNDS + 1):
+        for round_index in range(1, max_rounds + 1):
             if run["cancel"].is_set():
                 final_reason = "cancelled"
                 break
@@ -488,7 +582,10 @@ async def chat_stream(
                     )
                     continue
 
-                needs_approval = mode == "manual" and name in MUTATING_TOOLS
+                # 不可逆动作无条件确认；其余改写类动作只在手动模式下确认
+                needs_approval = name in CONFIRM_TOOLS or (
+                    mode == "manual" and name in MUTATING_TOOLS
+                )
                 if needs_approval:
                     card["status"] = "pending"
                     yield frame({"type": "tool.pending", "call": card})
@@ -547,7 +644,7 @@ async def chat_stream(
             yield frame(
                 {
                     "type": "notice",
-                    "message": f"已达到 {MAX_ROUNDS} 轮工具循环上限，可以继续发消息推进。",
+                    "message": f"已达到 {max_rounds} 轮工具循环上限，可以继续发消息推进。",
                 }
             )
 

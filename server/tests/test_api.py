@@ -20,6 +20,19 @@ def test_health_reports_openscad():
     assert payload["openscad"]["available"] == (find_openscad() is not None)
 
 
+def test_version_has_one_source():
+    """/api/health、FastAPI 元数据与 pyproject 必须报同一个版本（scripts/version.mjs 的服务端兜底）。"""
+    from pathlib import Path
+
+    from app_version import APP_VERSION
+    from main import app as fastapi_app
+
+    assert client.get("/api/health").json()["version"] == APP_VERSION
+    assert fastapi_app.version == APP_VERSION
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{APP_VERSION}"' in pyproject
+
+
 def test_params_endpoint():
     response = client.post("/api/params", json={"source": "x = 1; // [0:10]\n"})
     assert response.status_code == 200

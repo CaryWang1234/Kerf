@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import asyncio
+import json
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import bus
 from ai import agent, store
 from ai.config import (
     discover_models,
@@ -17,16 +18,19 @@ from ai.config import (
     write_settings,
 )
 from ai.tools import ToolRunner
-from tools import extract_params as params_tool
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 store.init_db()
+
+# 快照只送摘要：超过这个长度说明前端把源码或网格塞进来了
+CONTEXT_LIMIT_CHARS = 20_000
 
 
 class ChatRequest(BaseModel):
     message: str
     model: str | None = None
     approvalMode: str | None = None
+    taskMode: bool = False
 
 
 class SessionCreate(BaseModel):
@@ -48,6 +52,10 @@ class WorkspaceUpdate(BaseModel):
 
 class ApprovalRequest(BaseModel):
     decision: str = Field(pattern="^(approve|deny)$")
+
+
+class ContextUpdate(BaseModel):
+    context: dict = Field(default_factory=dict)
 
 
 class CustomSettings(BaseModel):
@@ -193,38 +201,34 @@ async def update_workspace(session_id: str, request: WorkspaceUpdate) -> dict:
     session = store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    workspace = session["workspace"]
-    source = request.source if request.source is not None else workspace.get("source", "")
-    if request.source is not None and len(request.source) > 200_000:
-        return {"ok": False, "error": "源码超过 200000 字符"}
-    values = {
-        str(key): float(value)
-        for key, value in (workspace.get("values") or {}).items()
-    }
-    if request.values is not None:
-        values.update({str(key): float(value) for key, value in request.values.items()})
-        for name, value in request.values.items():
-            try:
-                source = params_tool.rewrite_param(source, name, value)
-            except ValueError:
-                pass
-    if request.modelName is not None:
-        workspace["modelName"] = request.modelName
-    workspace["source"] = source
-    workspace["params"] = params_tool.extract_params(source)
-    workspace["values"] = values
-    store.save_workspace(session_id, workspace)
-
-    if not request.render:
-        return {"ok": True, "workspace": store.workspace_payload(session_id, include_mesh=True)}
-
-    runner = ToolRunner(session_id, workspace)
-    result = await asyncio.to_thread(runner.render_model)
+    runner = ToolRunner(session_id, session["workspace"])
+    result = await bus.run(
+        "sync_workspace",
+        {
+            "source": request.source,
+            "values": request.values,
+            "modelName": request.modelName,
+            "render": request.render,
+        },
+        runner.context(),
+    )
     return {
         "ok": bool(result.get("ok")),
         "result": result,
         "workspace": store.workspace_payload(session_id, include_mesh=True),
     }
+
+
+@router.post("/sessions/{session_id}/context")
+def update_context(session_id: str, request: ContextUpdate) -> dict:
+    """工作台快照注入：前端把页面状态推给会话，system prompt 下一轮就能看见。"""
+    if store.get_session(session_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    encoded = json.dumps(request.context, ensure_ascii=False, default=str)
+    if len(encoded) > CONTEXT_LIMIT_CHARS:
+        return {"ok": False, "error": f"快照超过 {CONTEXT_LIMIT_CHARS} 字符", "hint": "只送摘要，别送源码与网格"}
+    store.save_context(session_id, request.context)
+    return {"ok": True, "context": request.context}
 
 
 @router.post("/sessions/{session_id}/chat")
@@ -239,6 +243,7 @@ async def chat(session_id: str, request: ChatRequest) -> StreamingResponse:
             request.message.strip(),
             model_id=request.model,
             approval_mode=request.approvalMode,
+            task_mode=request.taskMode,
         ),
         media_type="text/event-stream",
         headers={

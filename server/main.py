@@ -2,19 +2,18 @@ from __future__ import annotations
 
 import socket
 import sys
-import urllib.parse
 from pathlib import Path
 
-import search as search_module
+import bus
 import uvicorn
-from bom import to_csv, to_spreadsheetml
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ai.router import router as ai_router
+from app_version import APP_VERSION
 from config import (
     EXAMPLES_DIR,
     IS_FROZEN,
@@ -24,17 +23,8 @@ from config import (
     find_openscad,
     openscad_version,
 )
-from plate import nest, summarize_plate, wire_items
-from printers import bambu as bambu_printer
-from printers import moonraker as moonraker_printer
-from slicers import registry as slicer_registry
-from slicers import runner as slicer_runner
-from tools import extract_params as extract_params_tool
-from tools import generate_bom as generate_bom_tool
-from tools import lookup_fastener as lookup_fastener_tool
-from tools import render_model as render_model_tool
 
-app = FastAPI(title="Kerf Sidecar", version="0.1.0")
+app = FastAPI(title="Kerf Sidecar", version=APP_VERSION)
 app.include_router(ai_router)
 app.add_middleware(
     CORSMiddleware,
@@ -119,7 +109,7 @@ def health() -> dict:
     return {
         "ok": True,
         "service": "kerf-sidecar",
-        "version": "0.1.0",
+        "version": APP_VERSION,
         "python": sys.version.split()[0],
         "openscad": {
             "available": executable is not None,
@@ -139,84 +129,77 @@ def default_model() -> dict:
     }
 
 
+@app.get("/api/commands")
+def commands() -> dict:
+    """动作总线的映射表：UI 入口 → HTTP 端点 → 命令 → 是否模型可见/需确认。"""
+    return {"ok": True, "commands": bus.catalog()}
+
+
 @app.post("/api/params")
 def extract_params(request: ParamsRequest) -> dict:
-    try:
-        return {"ok": True, "params": extract_params_tool.extract_params(request.source)}
-    except Exception as error:
-        return {"ok": False, "stage": "params", "error": f"{type(error).__name__}: {error}", "hint": ""}
+    return bus.run_sync("extract_params", {"source": request.source})
 
 
 @app.post("/api/render")
 def render(request: RenderRequest) -> dict:
-    return render_model_tool.render_model(
-        request.kernel,
-        request.source,
-        request.params,
-        with_images=request.with_images,
+    return bus.run_sync(
+        "render_source",
+        {
+            "source": request.source,
+            "params": request.params,
+            "withImages": request.with_images,
+            "kernel": request.kernel,
+        },
     )
 
 
 @app.post("/api/fasteners/lookup")
 def fastener_lookup(request: FastenerRequest) -> dict:
-    return lookup_fastener_tool.lookup_fastener(request.family, request.spec)
+    return bus.run_sync("lookup_fastener", {"family": request.family, "spec": request.spec})
 
 
 @app.get("/api/models/search")
 def models_search(q: str = "", sources: str = "", limit: int = 12) -> dict:
-    wanted = [s.strip() for s in sources.split(",") if s.strip()] or None
-    try:
-        return search_module.search_models(q, sources=wanted, limit=limit)
-    except Exception as error:
-        return {"ok": False, "stage": "search", "error": f"{type(error).__name__}: {error}", "hint": ""}
+    return bus.run_sync("search_models", {"query": q, "sources": sources, "limit": limit})
 
 
 @app.post("/api/models/fetch")
 def models_fetch(request: ModelFetchRequest) -> dict:
-    return search_module.fetch_model(request.source, request.id, request.kind)
+    return bus.run_sync(
+        "fetch_model", {"source": request.source, "id": request.id, "kind": request.kind}
+    )
 
 
 @app.post("/api/history")
 def save_history(request: HistorySaveRequest) -> dict:
-    safe_name = Path(request.name).name
-    if not safe_name.endswith(".scad"):
-        safe_name = f"{Path(safe_name).stem or 'project'}.scad"
-    history_dir = search_module.HISTORY_DIR
-    history_dir.mkdir(parents=True, exist_ok=True)
-    path = history_dir / safe_name
-    try:
-        path.write_text(request.source, encoding="utf-8")
-    except OSError as error:
-        return {"ok": False, "stage": "history", "error": f"{type(error).__name__}: {error}", "hint": ""}
-    return {"ok": True, "name": safe_name, "path": str(path)}
+    return bus.run_sync("save_history", {"name": request.name, "source": request.source})
 
 
 @app.post("/api/bom")
 def generate_bom(request: BomRequest) -> dict:
-    return generate_bom_tool.generate_bom(
-        request.parts,
-        request.purchased,
-        dirty=request.dirty,
-        include_purchased=request.includePurchased,
+    return bus.run_sync(
+        "generate_bom",
+        {
+            "parts": request.parts,
+            "purchased": request.purchased,
+            "dirty": request.dirty,
+            "includePurchased": request.includePurchased,
+        },
     )
 
 
 @app.post("/api/bom/export")
 def bom_export(request: BomExportRequest) -> Response:
-    if request.format == "xlsx":
-        content = to_spreadsheetml(request.rows, title=request.title)
-        media = "application/vnd.ms-excel"
-        ext = "xls"
-    else:
-        content = to_csv(request.rows)
-        media = "text/csv"
-        ext = "csv"
-    filename = f"{Path(request.title).stem or 'bom'}.{ext}"
-    quoted = urllib.parse.quote(filename)
+    result = bus.run_sync(
+        "export_bom",
+        {"format": request.format, "rows": request.rows, "title": request.title},
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "导出失败"))
     return Response(
-        content=content,
-        media_type=f"{media}; charset=utf-8",
-        headers={"content-disposition": f"attachment; filename*=UTF-8''{quoted}"},
+        content=result["content"],
+        media_type=result["mediaType"],
+        headers={"content-disposition": result["contentDisposition"]},
     )
 
 
@@ -230,90 +213,72 @@ def model_by_name(name: str) -> dict:
 
 
 @app.get("/api/printers/bambu/status")
-def bambu_status() -> dict:
-    return bambu_printer.status()
+async def bambu_status() -> dict:
+    return await bus.run("printer_status", {"kind": "bambu"})
 
 
 @app.post("/api/printers/bambu/action/{action}")
-def bambu_action(action: str, request: PrinterActionRequest) -> dict:
-    return bambu_printer.action(action, request.remotePath)
+async def bambu_action(action: str, request: PrinterActionRequest) -> dict:
+    return await bus.run(
+        "printer_action", {"kind": "bambu", "action": action, "remotePath": request.remotePath}
+    )
 
 
 @app.post("/api/printers/bambu/upload")
 async def bambu_upload(file: UploadFile = File(...)) -> dict:
     data = await file.read()
-    return bambu_printer.upload(file.filename or "upload.gcode", data)
+    return await bus.run(
+        "printer_upload",
+        {"kind": "bambu", "filename": file.filename or "upload.gcode", "data": data},
+    )
 
 
 @app.get("/api/printers/moonraker/status")
 async def moonraker_status() -> dict:
-    return await moonraker_printer.moonraker_status()
+    return await bus.run("printer_status", {"kind": "moonraker"})
 
 
 @app.post("/api/printers/moonraker/action/{action}")
 async def moonraker_action(action: str, request: PrinterActionRequest) -> dict:
-    return await moonraker_printer.moonraker_action(action, request.remotePath)
+    return await bus.run(
+        "printer_action", {"kind": "moonraker", "action": action, "remotePath": request.remotePath}
+    )
 
 
 @app.post("/api/printers/moonraker/upload")
 async def moonraker_upload(file: UploadFile = File(...)) -> dict:
     data = await file.read()
-    return await moonraker_printer.moonraker_upload(file.filename or "upload.gcode", data)
+    return await bus.run(
+        "printer_upload",
+        {"kind": "moonraker", "filename": file.filename or "upload.gcode", "data": data},
+    )
 
 
 @app.get("/api/slicers")
 def slicers() -> dict:
-    return slicer_registry.catalog_payload()
+    return bus.run_sync("slicer_catalog", {})
 
 
 @app.put("/api/slicers/settings")
 def update_slicer_settings(request: SlicerSettingsUpdate) -> dict:
-    try:
-        snapshot = slicer_registry.update_selection(request.model_dump(exclude_unset=True))
-    except ValueError as error:
-        return {"ok": False, "error": str(error)}
-    payload = slicer_registry.catalog_payload()
-    return {"ok": True, "settings": snapshot, "engines": payload.get("engines", [])}
+    return bus.run_sync("slicer_settings", request.model_dump(exclude_unset=True))
 
 
 @app.post("/api/plate")
 def plate(request: PlateRequest) -> dict:
-    try:
-        bed_mm = request.bedMm if request.bedMm and 100 <= request.bedMm <= 500 else None
-        items = wire_items(request.assembly)
-        if not items:
-            return {"ok": False, "stage": "plate", "error": "装配中没有可排盘的实例", "hint": ""}
-        effective_bed = bed_mm or 220.0
-        return summarize_plate(items, nest(items, effective_bed), effective_bed)
-    except Exception as error:
-        return {
-            "ok": False,
-            "stage": "plate",
-            "error": f"{type(error).__name__}: {error}",
-            "hint": getattr(error, "hint", ""),
-        }
+    return bus.run_sync("plate", {"assembly": request.assembly, "bedMm": request.bedMm})
 
 
 @app.post("/api/slice")
 def slice_plate(request: SliceRequest) -> dict:
-    try:
-        bed_mm = request.bedMm if request.bedMm and 100 <= request.bedMm <= 500 else None
-        items = wire_items(request.assembly)
-        if not items:
-            return {"ok": False, "stage": "slice", "error": "装配中没有可切片的实例", "hint": ""}
-        return slicer_runner.slice_plate(
-            items,
-            str(request.assembly.get("id", "assembly")),
-            request.partName,
-            bed_mm=bed_mm,
-        )
-    except Exception as error:
-        return {
-            "ok": False,
-            "stage": "slice",
-            "error": f"{type(error).__name__}: {error}",
-            "hint": getattr(error, "hint", ""),
-        }
+    return bus.run_sync(
+        "slice",
+        {
+            "assembly": request.assembly,
+            "partName": request.partName,
+            "bedMm": request.bedMm,
+        },
+    )
 
 
 if WEB_DIR.is_dir():
