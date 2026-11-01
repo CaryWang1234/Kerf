@@ -14,6 +14,8 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, co
 
 ROOT = Path(os.environ.get("KERF_REPO_ROOT", Path.cwd().resolve().parent)).resolve()
 SERVER = ROOT / "server"
+# scripts/package-desktop.mjs 按 package.json 的版本生成；手工构建缺文件时跳过版本资源。
+VERSION_INFO = os.environ.get("KERF_VERSION_INFO", "")
 
 
 def _safe(collector, package):
@@ -82,6 +84,7 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     icon=[str(ROOT / "assets" / "kerf.ico")],
+    version=VERSION_INFO if VERSION_INFO and Path(VERSION_INFO).is_file() else None,
 )
 
 coll = COLLECT(

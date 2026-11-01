@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,6 +41,50 @@ function findIscc() {
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
+/**
+ * Kerf.exe 的 Windows 版本资源（文件属性里的产品名称/版本号）。
+ * 由 package.json 的版本生成，避免与安装包、sidecar 三处各写一份。
+ */
+function writeVersionResource() {
+  const numeric = version.split(/[-+]/)[0];
+  const parts = numeric.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  while (parts.length < 4) parts.push(0);
+  const tuple = parts.join(", ");
+  const escaped = version.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const body = `# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(${tuple}),
+    prodvers=(${tuple}),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable('040904B0', [
+        StringStruct('CompanyName', 'Kerf'),
+        StringStruct('FileDescription', 'Kerf - 3D Printing Workbench'),
+        StringStruct('FileVersion', '${escaped}'),
+        StringStruct('InternalName', 'Kerf'),
+        StringStruct('OriginalFilename', 'Kerf.exe'),
+        StringStruct('ProductName', 'Kerf'),
+        StringStruct('ProductVersion', '${escaped}')
+      ])
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+`;
+  mkdirSync(resolve(root, "build"), { recursive: true });
+  const path = resolve(root, "build/version-info.txt");
+  writeFileSync(path, body, "utf8");
+  return path;
+}
+
 if (process.platform !== "win32") {
   fail("桌面安装包目前只支持 Windows。");
 }
@@ -62,6 +106,8 @@ if (!existsSync(resolve(root, "out/dev/preview/index.html"))) {
 
 console.log("[package] 2/4 PyInstaller 打包桌面应用…");
 rmSync(resolve(root, "dist/Kerf"), { recursive: true, force: true });
+const versionInfo = writeVersionResource();
+console.log(`[package]    版本资源 build/version-info.txt ← v${version}`);
 run("python", [
   "-m",
   "uv",
@@ -78,7 +124,7 @@ run("python", [
   "../dist",
   "--workpath",
   "../build/desktop",
-], { env: { KERF_REPO_ROOT: root } });
+], { env: { KERF_REPO_ROOT: root, KERF_VERSION_INFO: versionInfo } });
 if (!existsSync(resolve(root, "dist/Kerf/Kerf.exe"))) {
   fail("PyInstaller 未产出 dist/Kerf/Kerf.exe。");
 }

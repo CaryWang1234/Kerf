@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # 守卫脚本零依赖，单独一个 job：不等 node_modules 就能先报版本/编码问题
+  guards:
+    name: 守卫（版本一致 + 无乱码）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 版本落点一致
+        run: node scripts/version.mjs --check
+      - name: UTF-8 乱码扫描
+        run: node scripts/check_mojibake.mjs
+
+  web:
+    name: 前端（类型 + 单测 + 静态导出）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: 静态导出（安装包与 sidecar 同源托管依赖这条路径）
+        run: pnpm build
+        env:
+          NEXT_EXPORT: "1"
+          NEXT_PUBLIC_SIDECAR_URL: ""
+          NEXT_TELEMETRY_DISABLED: "1"
+      - name: 校验导出产物
+        run: test -f out/dev/preview/index.html && test -f out/dev/model/index.html
+
+  server:
+    name: Sidecar（pytest）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # 渲染相关用例在 OpenSCAD 缺失时由 skipif 自动跳过；装上才是真覆盖。
+      # 发行版版本偏旧时若渲染断言失败，改从这里装官方 AppImage。
+      - name: 安装 OpenSCAD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openscad
+          openscad --version || true
+      - name: pytest
+        run: uv run --directory server pytest -q

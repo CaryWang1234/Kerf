@@ -1,0 +1,55 @@
+name: Release
+
+# 打 tag（v0.1.0 / v0.2.0-rc1 …）即构建 Windows 安装包并发布到 GitHub Releases。
+# tag 必须与 package.json 的版本一致：先 `pnpm version:set X && pnpm check:version` 再打 tag。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    name: Windows 安装包
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: tag 与 package.json 版本对齐
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "${expected}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} 与 package.json 的 ${expected} 不一致"
+            exit 1
+          fi
+
+      - run: pnpm install --frozen-lockfile
+      - name: 守卫
+        run: |
+          node scripts/version.mjs --check
+          node scripts/check_mojibake.mjs
+      - name: 构建（前端静态导出 + PyInstaller + Inno Setup）
+        run: pnpm package
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: installer/Kerf-Setup-*.exe
+          generate_release_notes: true
