@@ -2,15 +2,16 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type DragEvent } from "react";
+import AskAiButton from "@/components/ai/AskAiButton";
 import ModelSearch from "@/components/search/ModelSearch";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IconImport } from "@/components/shell/icons";
-import { ImportError, parseFile } from "@/lib/importers";
+import { ACCEPTED_EXTENSIONS, ImportError, parseFile } from "@/lib/importers";
 import { appendAssemblyPart } from "@/lib/importers/common";
 import type { Assembly } from "@/lib/ir/types";
 import { fetchModel } from "@/lib/sidecar/client";
 import type { SearchModelResult } from "@/lib/sidecar/types";
-import { setWorkbenchAssembly, setWorkbenchScad } from "@/lib/workbench";
+import { setWorkbenchAssembly, setWorkbenchScad, useWorkbenchUi } from "@/lib/workbench";
 
 const SEARCH_MIME = "application/x-kerf-search";
 
@@ -31,6 +32,12 @@ export default function PreviewPage() {
   const [dragActive, setDragActive] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useWorkbenchUi({
+    page: "preview",
+    phase: busy ? "parsing" : assembly ? "ready" : "empty",
+    renderError: error,
+  });
 
   const loadFile = useCallback(async (file: File) => {
     setBusy(true);
@@ -145,9 +152,16 @@ export default function PreviewPage() {
   return (
     <DevShell
       title="导入预览"
-      eyebrow="P0 · STL / GLB"
+      eyebrow="STL · GLB · OBJ · PLY · OFF"
       actions={
         <>
+          {assembly && sizeMm ? (
+            <AskAiButton
+              label="让 AI 评估"
+              className="h-8 px-3.5"
+              prompt={`我导入了 ${fileName ?? "一个零件"}，快照里有它的包围盒（约 ${sizeMm[0].toFixed(1)} × ${sizeMm[1].toFixed(1)} × ${sizeMm[2].toFixed(1)} mm）和面数。按 220×220 热床评估：能不能直接打印、要不要旋转或拆分摆放、有没有明显薄壁风险。只依据快照数据判断，不要编造几何细节。`}
+            />
+          ) : null}
           <ToolButton onClick={() => setSearchOpen(true)} disabled={busy}>
             搜模型
           </ToolButton>
@@ -162,7 +176,7 @@ export default function PreviewPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".stl,.glb"
+            accept={ACCEPTED_EXTENSIONS.join(",")}
             className="hidden"
             onChange={(event) => {
               const file = event.target.files?.[0];
@@ -195,7 +209,7 @@ export default function PreviewPage() {
                   导入一个零件
                 </p>
                 <p className="mx-auto mt-2 max-w-[340px] text-[12.5px] leading-6 text-kerf-muted">
-                  把 STL 或 GLB 拖到窗口任意位置。STL 按 mm 原样导入，GLB 从米换算为 mm。
+                  把网格拖到窗口任意位置。STL/OBJ/PLY/OFF 按 mm 原样导入，GLB 从米换算为 mm。
                 </p>
                 <div className="mt-5 flex justify-center">
                   <ToolButton
@@ -207,7 +221,7 @@ export default function PreviewPage() {
                   </ToolButton>
                 </div>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
-                  {["cube-10mm.stl", "cube-10mm.glb"].map((sample) => (
+                  {["cube-10mm.stl", "cube-10mm.glb", "cube-10mm.obj", "cube-10mm.ply", "cube-10mm.off"].map((sample) => (
                     <span
                       key={sample}
                       className="kerf-mono rounded-full border border-kerf-line bg-kerf-bg px-2.5 py-1 text-[9px] text-kerf-faint"
@@ -221,20 +235,20 @@ export default function PreviewPage() {
           )}
 
           {assembly && fileName ? (
-            <div className="pointer-events-none absolute left-4 top-4 flex max-w-[60%] items-center gap-1.5 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 backdrop-blur">
+            <div className="pointer-events-none absolute left-4 top-4 flex max-w-[60%] items-center gap-1.5 rounded-full border border-kerf-line bg-kerf-card/70 px-2.5 py-1 shadow-lg shadow-black/20 backdrop-blur-md">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-kerf-accent" />
               <span className="kerf-mono truncate text-[10px] text-kerf-muted">{fileName}</span>
             </div>
           ) : null}
 
           {assembly ? (
-            <div className="pointer-events-none absolute right-4 top-4 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 backdrop-blur">
+            <div className="pointer-events-none absolute right-4 top-4 rounded-full border border-kerf-line bg-kerf-card/70 px-2.5 py-1 shadow-lg shadow-black/20 backdrop-blur-md">
               <span className="kerf-mono text-[9px] text-kerf-faint">Ctrl+I 让 AI 检查</span>
             </div>
           ) : null}
 
           {assembly && part && sizeMm ? (
-            <div className="pointer-events-none absolute bottom-4 left-4 rounded-kerf-lg border border-kerf-line bg-kerf-card/90 px-4 py-3 backdrop-blur">
+            <div className="pointer-events-none absolute bottom-4 left-4 rounded-kerf-lg border border-kerf-line bg-kerf-card/70 px-4 py-3 shadow-lg shadow-black/20 backdrop-blur-md">
               <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">BOUNDING BOX</p>
               <p className="kerf-mono mt-1 text-sm text-kerf-fg">
                 {sizeMm[0].toFixed(1)} × {sizeMm[1].toFixed(1)} × {sizeMm[2].toFixed(1)} mm
@@ -248,16 +262,22 @@ export default function PreviewPage() {
 
           {dragActive ? (
             <div className="pointer-events-none absolute inset-4 flex items-center justify-center rounded-kerf-xl border border-kerf-accent bg-kerf-accent-soft">
-              <p className="kerf-mono rounded-full bg-kerf-card px-4 py-2 text-[11px] tracking-[0.18em] text-kerf-accent">
+              <p className="kerf-mono rounded-full bg-kerf-card/90 px-4 py-2 text-[11px] tracking-[0.18em] text-kerf-accent shadow-lg shadow-black/20 backdrop-blur-md">
                 DROP TO IMPORT
               </p>
             </div>
           ) : null}
 
           {error ? (
-            <div className="absolute inset-x-4 bottom-4 rounded-kerf-lg border border-kerf-danger/40 bg-kerf-card px-3.5 py-3">
+            <div className="absolute inset-x-4 bottom-4 rounded-kerf-lg border border-kerf-danger/40 bg-kerf-card/95 px-3.5 py-3 shadow-lg shadow-black/20 backdrop-blur-md">
               <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-danger">IMPORT FAILED</p>
               <p className="mt-1 text-xs leading-5 text-kerf-fg">{error}</p>
+              <div className="mt-2.5">
+                <AskAiButton
+                  label="让 AI 看看"
+                  prompt={`我导入 ${fileName ?? "一个文件"} 失败：${error}。这是格式不支持、单位搞错了，还是网格本身有问题？给出可行的下一步：换成哪种格式导入，或用 search_models 找现成的替代模型。`}
+                />
+              </div>
             </div>
           ) : null}
         </div>

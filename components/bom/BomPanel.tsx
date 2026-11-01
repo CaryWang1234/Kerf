@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import AskAiButton from "@/components/ai/AskAiButton";
 import {
   assemblyPrintableItems,
 } from "@/lib/bom/rows";
@@ -113,7 +114,21 @@ export default function BomPanel({
 
       <div className="divide-y divide-kerf-line/70">
         <BomSection label="需打印" rows={printRows} emptyText={assembly ? "没有可打印零件" : "等待装配"} />
-        <BomSection label="需采购" rows={purchaseRows} emptyText="源码里没有 bom() 项" />
+        <BomSection
+          label="需采购"
+          rows={purchaseRows}
+          emptyText="源码里没有 bom() 项"
+          action={
+            purchaseRows.length > 0 ? (
+              <AskAiButton
+                label="让 AI 找替代件"
+                prompt={`BOM 里这些件要外购：${purchaseRows
+                  .map((row) => `${row.name}×${row.qty}`)
+                  .join("、")}。用 search_models 找能替代的现成件，标准件用 lookup_fastener 核对尺寸后写进 bom() 宏；说明每个候选与原件是否等价（尺寸、材质、强度），没有把握就直说。`}
+              />
+            ) : null
+          }
+        />
       </div>
 
       {error ? <p className="px-3.5 py-2 text-[11px] text-kerf-danger">{error}</p> : null}
@@ -146,16 +161,21 @@ function BomSection({
   label,
   rows,
   emptyText,
+  action,
 }: {
   label: string;
   rows: BomRow[];
   emptyText: string;
+  action?: ReactNode;
 }) {
   return (
     <div className="px-3.5 py-2">
-      <p className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">
-        {label} · {rows.length}
-      </p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">
+          {label} · {rows.length}
+        </p>
+        {action ?? null}
+      </div>
       {rows.length === 0 ? (
         <p className="mt-1 text-[10px] text-kerf-faint">{emptyText}</p>
       ) : (

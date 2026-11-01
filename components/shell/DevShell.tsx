@@ -7,6 +7,8 @@ import AiPanel from "@/components/ai/AiPanel";
 import { KerfMark } from "@/components/brand/KerfMark";
 import { IconChat, IconCube, IconImport, IconPrint } from "@/components/shell/icons";
 import ThemeToggle from "@/components/theme/ThemeToggle";
+import { closeAiPanel, toggleAiPanel, useAiPanelOpen } from "@/lib/ai/handoff";
+import { getHealth } from "@/lib/sidecar/client";
 import { ORIGIN_LABELS, useWorkbench } from "@/lib/workbench";
 
 export interface DevStatusItem {
@@ -41,13 +43,26 @@ const BUTTON_STYLES = {
 export default function DevShell({ title, eyebrow, actions, status, children }: DevShellProps) {
   const pathname = usePathname();
   const workbench = useWorkbench();
-  const [aiOpen, setAiOpen] = useState(false);
+  const aiOpen = useAiPanelOpen();
+  const [sidecarVersion, setSidecarVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getHealth()
+      .then((health) => {
+        if (!cancelled) setSidecarVersion(health.version ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "i") {
         event.preventDefault();
-        setAiOpen((value) => !value);
+        toggleAiPanel();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -88,7 +103,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={() => setAiOpen((value) => !value)}
+            onClick={toggleAiPanel}
             title="AI 助手（Ctrl+I）"
             aria-pressed={aiOpen}
             className={`flex h-9 w-9 items-center justify-center rounded-kerf-md transition ${
@@ -133,7 +148,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
         <div className="mt-auto flex flex-col items-center gap-1">
           <button
             type="button"
-            onClick={() => setAiOpen((value) => !value)}
+            onClick={toggleAiPanel}
             title="AI 助手（Ctrl+I）"
             aria-pressed={aiOpen}
             className={`flex w-[58px] flex-col items-center gap-1 rounded-kerf-md py-2 transition ${
@@ -195,13 +210,21 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
               </span>
             </span>
           ))}
-          <span className="ml-auto hidden shrink-0 text-kerf-faint lg:inline">
-            Ctrl+I AI · Ctrl+D 明暗
+          <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-kerf-faint lg:flex">
+            {sidecarVersion ? (
+              <span title="sidecar 版本（server/app_version.py）">v{sidecarVersion}</span>
+            ) : (
+              <span className="text-kerf-danger">SIDECAR OFFLINE</span>
+            )}
+            <span>·</span>
+            <span>Ctrl+I AI</span>
+            <span>·</span>
+            <span>Ctrl+D 明暗</span>
           </span>
         </footer>
       </div>
 
-      {aiOpen ? <AiPanel onClose={() => setAiOpen(false)} /> : null}
+      {aiOpen ? <AiPanel onClose={closeAiPanel} /> : null}
     </div>
   );
 }

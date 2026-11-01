@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AskAiButton from "@/components/ai/AskAiButton";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IDENTITY_MAT4, buildAssemblyFromMesh } from "@/lib/importers/common";
 import { AssemblySchema, type Assembly } from "@/lib/ir/types";
@@ -19,11 +20,12 @@ import { getModel, renderModel } from "@/lib/sidecar/client";
 import { reportToPrintability } from "@/lib/sidecar/report";
 import { getSlicers, updateSlicerSettings } from "@/lib/slicers/client";
 import type {
+  OverrideSpec,
   SlicerCatalog,
   SlicerOverrides,
   SlicerSettingsUpdate,
 } from "@/lib/slicers/types";
-import { ORIGIN_LABELS, setWorkbenchAssembly, useWorkbench, type WorkbenchOrigin } from "@/lib/workbench";
+import { ORIGIN_LABELS, setWorkbenchAssembly, useWorkbench, useWorkbenchUi, type WorkbenchOrigin } from "@/lib/workbench";
 
 interface PrinterView {
   status?: PrinterStatus;
@@ -36,6 +38,20 @@ const PRINTER_LABELS: Record<PrinterKind, string> = {
   bambu: "BAMBU LAB",
   moonraker: "MOONRAKER",
 };
+
+/** 控件标签只在 mm / % 时带单位后缀：壁数、支撑触发角度这类名字本身已经说明单位 */
+function overrideCaption(spec: OverrideSpec): string {
+  return spec.unit === "mm" || spec.unit === "%" ? `${spec.label} ${spec.unit}` : spec.label;
+}
+
+/** 只把已设置的覆盖项送进 AI 快照：null 表示跟随预设，占位没有信息量 */
+function compactOverrides(overrides: SlicerOverrides): SlicerOverrides {
+  const result: SlicerOverrides = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== null && value !== undefined) result[key] = value;
+  }
+  return result;
+}
 
 export default function PrintPage() {
   const workbench = useWorkbench();
@@ -59,8 +75,8 @@ export default function PrintPage() {
   const [slicerError, setSlicerError] = useState<string | null>(null);
   const [slicerBusy, setSlicerBusy] = useState(false);
   const [bedMm, setBedMm] = useState(220);
-  const [layerDraft, setLayerDraft] = useState("");
-  const [infillDraft, setInfillDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [moreOverrides, setMoreOverrides] = useState(false);
 
   const bedRef = useRef(220);
   const assemblyRef = useRef<Assembly | null>(initial.assembly);
@@ -72,6 +88,39 @@ export default function PrintPage() {
     () => ({ bambu: createBambuAdapter(), moonraker: createMoonrakerAdapter() }),
     [],
   );
+
+  const overrideLabels = useMemo(
+    () => new Map((slicers?.settings.overrideSpecs ?? []).map((spec) => [spec.key, spec.label])),
+    [slicers?.settings.overrideSpecs],
+  );
+
+  // 打印页状态发布给 AI 快照：切片结果与打印机状态是模型最需要的上下文
+  useWorkbenchUi({
+    page: "print",
+    phase: busy ? `执行中：${busy}` : "ready",
+    renderError: slicerError ?? loadError,
+    plate: plate?.ok ? { count: plate.count, bedMm: plate.bedMm } : null,
+    slice: slice
+      ? slice.ok
+        ? { ok: true, file: slice.filename, path: slice.gcodePath, printTime: slice.printTime }
+        : { ok: false, error: slice.error }
+      : null,
+    printers: {
+      bambu: printers.bambu.status?.state ?? (printers.bambu.configured ? "unknown" : "未配置"),
+      moonraker:
+        printers.moonraker.status?.state ?? (printers.moonraker.configured ? "unknown" : "未配置"),
+    },
+    slicer: slicers
+      ? {
+          engine: slicers.settings.engineLabel,
+          machine: slicers.settings.machine?.name ?? null,
+          process: slicers.settings.process?.name ?? null,
+          filament: slicers.settings.filament?.name ?? null,
+          ready: slicers.settings.ready,
+          ...compactOverrides(slicers.settings.overrides),
+        }
+      : null,
+  });
 
   const refreshPrinter = useCallback(
     async (kind: PrinterKind) => {
@@ -190,32 +239,27 @@ export default function PrintPage() {
     applySlicerPatch({ overrides: patch });
   }
 
-  function commitLayerHeight() {
-    const raw = layerDraft.trim();
+  /** 客户端只做同样的范围守卫，数字来自服务端下发的 spec，错误文案也不在这儿写死 */
+  function commitOverride(spec: OverrideSpec) {
+    const raw = (drafts[spec.key] ?? "").trim();
     if (!raw) {
-      saveOverrides({ layerHeightMm: null });
+      saveOverrides({ [spec.key]: null });
       return;
     }
     const value = Number(raw);
-    if (!Number.isFinite(value) || value < 0.04 || value > 1) {
-      setSlicerError("层高需在 0.04–1.0 mm 之间");
+    if (
+      !Number.isFinite(value) ||
+      (spec.min != null && value < spec.min) ||
+      (spec.max != null && value > spec.max)
+    ) {
+      setSlicerError(spec.rangeText);
       return;
     }
-    saveOverrides({ layerHeightMm: Math.round(value * 1000) / 1000 });
-  }
-
-  function commitInfill() {
-    const raw = infillDraft.trim();
-    if (!raw) {
-      saveOverrides({ infillPct: null });
+    if (spec.integer && !Number.isInteger(value)) {
+      setSlicerError(`${spec.label}需为整数`);
       return;
     }
-    const value = Number(raw);
-    if (!Number.isFinite(value) || value < 0 || value > 100) {
-      setSlicerError("填充需在 0–100% 之间");
-      return;
-    }
-    saveOverrides({ infillPct: Math.round(value * 10) / 10 });
+    saveOverrides({ [spec.key]: value });
   }
 
   const initialize = useCallback(async () => {
@@ -271,11 +315,15 @@ export default function PrintPage() {
     assemblyRef.current = assembly;
   }, [assembly]);
 
+  const overridesKey = JSON.stringify(slicers?.settings.overrides ?? {});
   useEffect(() => {
-    const overrides = slicers?.settings.overrides;
-    setLayerDraft(overrides?.layerHeightMm != null ? String(overrides.layerHeightMm) : "");
-    setInfillDraft(overrides?.infillPct != null ? String(overrides.infillPct) : "");
-  }, [slicers?.settings.overrides.layerHeightMm, slicers?.settings.overrides.infillPct]);
+    const next: Record<string, string> = {};
+    for (const [key, value] of Object.entries(JSON.parse(overridesKey) as SlicerOverrides)) {
+      next[key] = value == null ? "" : String(value);
+    }
+    setDrafts(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overridesKey]);
 
   const runSlice = useCallback(async () => {
     if (!assembly) return;
@@ -396,7 +444,13 @@ export default function PrintPage() {
         <div className="flex flex-col gap-3 xl:grid xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_400px]">
           <section className="relative flex min-h-[260px] shrink-0 items-center justify-center overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card p-6 xl:min-h-0">
             {loadError ? (
-              <p className="max-w-sm text-center text-sm text-kerf-danger">{loadError}</p>
+              <div className="flex max-w-sm flex-col items-center gap-3">
+                <p className="text-center text-sm text-kerf-danger">{loadError}</p>
+                <AskAiButton
+                  label="让 AI 看看"
+                  prompt={`打印页载入装配失败：${loadError}。帮我确认当前模型有没有渲染成功、装配数据缺了什么，并给出下一步（需要的话直接同步或重渲染）。`}
+                />
+              </div>
             ) : (
               <PlateSvg plate={plate} loading={busy === "load" || busy === "plate"} />
             )}
@@ -407,8 +461,9 @@ export default function PrintPage() {
               catalog={slicers}
               busy={slicerBusy}
               error={slicerError}
-              layerDraft={layerDraft}
-              infillDraft={infillDraft}
+              drafts={drafts}
+              showMore={moreOverrides}
+              onToggleMore={() => setMoreOverrides((value) => !value)}
               onRefresh={() => void loadSlicers(true)}
               onEngine={(engine) =>
                 void applySlicerPatch({ engine, machine: "", process: "", filament: "" })
@@ -416,12 +471,14 @@ export default function PrintPage() {
               onMachine={(machine) => void applySlicerPatch({ machine })}
               onProcess={(process) => void applySlicerPatch({ process })}
               onFilament={(filament) => void applySlicerPatch({ filament })}
-              onLayerChange={setLayerDraft}
-              onLayerCommit={commitLayerHeight}
-              onInfillChange={setInfillDraft}
-              onInfillCommit={commitInfill}
-              onSupport={(value) =>
-                saveOverrides({ support: value === "" ? null : value === "1" })
+              onDraftChange={(key, value) =>
+                setDrafts((previous) => ({ ...previous, [key]: value }))
+              }
+              onCommit={commitOverride}
+              onSelect={(spec, value) =>
+                saveOverrides({
+                  [spec.key]: value === "" ? null : spec.kind === "bool" ? value === "1" : value,
+                })
               }
             />
             <section className="overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card">
@@ -473,6 +530,32 @@ export default function PrintPage() {
                     <pre className="kerf-mono mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-kerf-sm bg-kerf-alt p-2 text-[9px] leading-4 text-kerf-muted">
                       {slice.stderrTail}
                     </pre>
+                  ) : null}
+                  <div className="mt-2.5">
+                    <AskAiButton
+                      label="让 AI 诊断切片"
+                      prompt={`切片失败：${slice.error}${slice.hint ? `（界面提示：${slice.hint}）` : ""}。先对照工作台快照里的切片设置和模型尺寸，判断是设置问题还是模型问题：设置问题用 slicer_catalog + slicer_settings 调整，模型问题用 set_scad_source 改完重渲染，然后重新切片。不要发送打印。`}
+                    />
+                  </div>
+                </div>
+              ) : slice?.ok ? (
+                <div className="border-t border-kerf-line/70 px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="kerf-mono truncate text-[9px] text-kerf-faint">
+                      产物 {slice.filename}
+                    </span>
+                    <AskAiButton
+                      label="让 AI 发送打印"
+                      prompt={`界面已经切片成功，产物路径在工作台快照的「切片产物」里。按快照里在线的打印机选一台，用 send_to_printer 把该路径的 G-code 上传并开始打印。这一步不可逆，必须等我确认；我没确认之前不要说已发送。`}
+                    />
+                  </div>
+                  {slice.droppedOverrides && slice.droppedOverrides.length > 0 ? (
+                    <p className="kerf-mono mt-2 text-[9px] leading-4 text-kerf-warn">
+                      本引擎未生效：
+                      {slice.droppedOverrides
+                        .map((key) => overrideLabels.get(key) ?? key)
+                        .join("、")}
+                    </p>
                   ) : null}
                 </div>
               ) : null}
@@ -745,38 +828,40 @@ function SlicerCard({
   catalog,
   busy,
   error,
-  layerDraft,
-  infillDraft,
+  drafts,
+  showMore,
+  onToggleMore,
   onRefresh,
   onEngine,
   onMachine,
   onProcess,
   onFilament,
-  onLayerChange,
-  onLayerCommit,
-  onInfillChange,
-  onInfillCommit,
-  onSupport,
+  onDraftChange,
+  onCommit,
+  onSelect,
 }: {
   catalog: SlicerCatalog | null;
   busy: boolean;
   error: string | null;
-  layerDraft: string;
-  infillDraft: string;
+  drafts: Record<string, string>;
+  showMore: boolean;
+  onToggleMore: () => void;
   onRefresh: () => void;
   onEngine: (engine: string) => void;
   onMachine: (machine: string) => void;
   onProcess: (process: string) => void;
   onFilament: (filament: string) => void;
-  onLayerChange: (value: string) => void;
-  onLayerCommit: () => void;
-  onInfillChange: (value: string) => void;
-  onInfillCommit: () => void;
-  onSupport: (value: string) => void;
+  onDraftChange: (key: string, value: string) => void;
+  onCommit: (spec: OverrideSpec) => void;
+  onSelect: (spec: OverrideSpec, value: string) => void;
 }) {
   const settings = catalog?.settings;
   const engines = catalog?.engines ?? [];
   const disabled = busy || !catalog || engines.length === 0;
+  // 控件由服务端封闭清单驱动（CLAUDE.md §6.6）：界面不再自己维护参数名与范围
+  const specs = settings?.overrideSpecs ?? [];
+  const primarySpecs = specs.filter((spec) => spec.primary);
+  const extraSpecs = specs.filter((spec) => !spec.primary);
   const selectClass =
     "kerf-mono h-8 w-full appearance-none rounded-kerf-sm border border-kerf-line bg-kerf-bg px-2 text-[10px] text-kerf-fg outline-none transition focus:border-kerf-line-strong disabled:opacity-50";
   const inputClass =
@@ -883,60 +968,53 @@ function SlicerCard({
               </select>
             </Field>
 
-            <div className="grid grid-cols-3 gap-2">
-              <Field label="层高 mm">
-                <input
-                  value={layerDraft}
-                  onChange={(event) => onLayerChange(event.target.value)}
-                  onBlur={onLayerCommit}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      onLayerCommit();
-                    }
-                  }}
-                  placeholder="预设"
-                  inputMode="decimal"
+            <div className="grid grid-cols-2 gap-2">
+              {primarySpecs.map((spec) => (
+                <OverrideField
+                  key={spec.key}
+                  spec={spec}
+                  draft={drafts[spec.key] ?? ""}
+                  value={settings.overrides[spec.key]}
                   disabled={disabled}
-                  className={inputClass}
+                  selectClass={selectClass}
+                  inputClass={inputClass}
+                  onDraftChange={onDraftChange}
+                  onCommit={onCommit}
+                  onSelect={onSelect}
                 />
-              </Field>
-              <Field label="填充 %">
-                <input
-                  value={infillDraft}
-                  onChange={(event) => onInfillChange(event.target.value)}
-                  onBlur={onInfillCommit}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      onInfillCommit();
-                    }
-                  }}
-                  placeholder="预设"
-                  inputMode="decimal"
-                  disabled={disabled}
-                  className={inputClass}
-                />
-              </Field>
-              <Field label="支撑">
-                <select
-                  value={
-                    settings.overrides.support == null
-                      ? ""
-                      : settings.overrides.support
-                        ? "1"
-                        : "0"
-                  }
-                  onChange={(event) => onSupport(event.target.value)}
-                  disabled={disabled}
-                  className={selectClass}
-                >
-                  <option value="">预设</option>
-                  <option value="1">开</option>
-                  <option value="0">关</option>
-                </select>
-              </Field>
+              ))}
             </div>
+
+            {extraSpecs.length > 0 ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={onToggleMore}
+                  aria-expanded={showMore}
+                  className="kerf-mono text-[9px] text-kerf-faint transition hover:text-kerf-fg"
+                >
+                  {showMore ? "收起" : `更多参数（${extraSpecs.length}）`}
+                </button>
+                {showMore ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    {extraSpecs.map((spec) => (
+                      <OverrideField
+                        key={spec.key}
+                        spec={spec}
+                        draft={drafts[spec.key] ?? ""}
+                        value={settings.overrides[spec.key]}
+                        disabled={disabled}
+                        selectClass={selectClass}
+                        inputClass={inputClass}
+                        onDraftChange={onDraftChange}
+                        onCommit={onCommit}
+                        onSelect={onSelect}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <p className="text-[9px] leading-4 text-kerf-faint">
               {settings.ready
@@ -957,5 +1035,93 @@ function SlicerCard({
         )}
       </div>
     </section>
+  );
+}
+
+/** 一个覆盖参数的控件：数字用输入框，布尔与枚举用下拉，未核实的引擎下禁用并说明原因 */
+function OverrideField({
+  spec,
+  draft,
+  value,
+  disabled,
+  selectClass,
+  inputClass,
+  onDraftChange,
+  onCommit,
+  onSelect,
+}: {
+  spec: OverrideSpec;
+  draft: string;
+  value: string | number | boolean | null | undefined;
+  disabled: boolean;
+  selectClass: string;
+  inputClass: string;
+  onDraftChange: (key: string, value: string) => void;
+  onCommit: (spec: OverrideSpec) => void;
+  onSelect: (spec: OverrideSpec, value: string) => void;
+}) {
+  const usable = !disabled && spec.applies;
+  const title = spec.applies
+    ? spec.rangeText
+    : "该引擎的 ini 键名未在本机核实，切片时会被丢弃（见 §6.6 规则 3）";
+
+  if (spec.kind === "number") {
+    return (
+      <Field label={overrideCaption(spec)}>
+        <input
+          value={draft}
+          onChange={(event) => onDraftChange(spec.key, event.target.value)}
+          onBlur={() => onCommit(spec)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              onCommit(spec);
+            }
+          }}
+          placeholder="预设"
+          inputMode="decimal"
+          disabled={!usable}
+          title={title}
+          className={inputClass}
+        />
+      </Field>
+    );
+  }
+
+  if (spec.kind === "bool") {
+    return (
+      <Field label={overrideCaption(spec)}>
+        <select
+          value={value == null ? "" : value ? "1" : "0"}
+          onChange={(event) => onSelect(spec, event.target.value)}
+          disabled={!usable}
+          title={title}
+          className={selectClass}
+        >
+          <option value="">预设</option>
+          <option value="1">开</option>
+          <option value="0">关</option>
+        </select>
+      </Field>
+    );
+  }
+
+  return (
+    <Field label={overrideCaption(spec)}>
+      <select
+        value={typeof value === "string" ? value : ""}
+        onChange={(event) => onSelect(spec, event.target.value)}
+        disabled={!usable}
+        title={title}
+        className={selectClass}
+      >
+        <option value="">预设</option>
+        {spec.options.map((option) => (
+          <option key={option} value={option}>
+            {spec.optionLabels[option] ?? option}
+          </option>
+        ))}
+      </select>
+    </Field>
   );
 }

@@ -101,6 +101,18 @@ export function IconCheck(props: IconProps) {
   );
 }
 
+export function IconTasks(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M4 7h8" />
+      <path d="M4 12h8" />
+      <path d="M4 17h5" />
+      <path d="m15.5 8.5 1.7 1.7 3.3-3.4" />
+      <path d="m15.5 16.5 1.7 1.7 3.3-3.4" />
+    </Glyph>
+  );
+}
+
 export function IconArrowUp(props: IconProps) {
   return (
     <Glyph {...props}>

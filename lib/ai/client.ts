@@ -1,4 +1,5 @@
 import { SIDECAR_BASE_URL } from "../sidecar/client";
+import type { CommandRow } from "../commands/catalog";
 import type {
   AiEvent,
   AiModel,
@@ -7,6 +8,7 @@ import type {
   AiSessionSummary,
   AiSettings,
   AiWorkspace,
+  AiWorkspaceContext,
 } from "./types";
 
 export class AiError extends Error {
@@ -42,6 +44,15 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 30_000):
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function getCommands(): Promise<CommandRow[]> {
+  const payload = await request<{ ok: boolean; commands: CommandRow[] }>(
+    "/api/commands",
+    undefined,
+    5_000,
+  );
+  return payload.commands ?? [];
 }
 
 export async function getAiModels(): Promise<AiModel[]> {
@@ -122,6 +133,18 @@ export function updateAiWorkspace(
   );
 }
 
+/** 工作台快照注入：页面状态变了就推一次，下一轮对话模型就能看见 */
+export function updateAiContext(
+  sessionId: string,
+  context: AiWorkspaceContext,
+): Promise<{ ok: boolean; context?: AiWorkspaceContext; error?: string }> {
+  return request<{ ok: boolean; context?: AiWorkspaceContext; error?: string }>(
+    `/api/ai/sessions/${encodeURIComponent(sessionId)}/context`,
+    { method: "POST", body: JSON.stringify({ context }) },
+    10_000,
+  );
+}
+
 export function cancelAiChat(sessionId: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/api/ai/sessions/${encodeURIComponent(sessionId)}/cancel`, {
     method: "POST",
@@ -164,7 +187,12 @@ function parseFrame(raw: string): AiEvent | null {
 
 export async function* streamAiChat(
   sessionId: string,
-  input: { message: string; model?: string; approvalMode?: "auto" | "manual" },
+  input: {
+    message: string;
+    model?: string;
+    approvalMode?: "auto" | "manual";
+    taskMode?: boolean;
+  },
   signal?: AbortSignal,
 ): AsyncGenerator<AiEvent> {
   const response = await fetch(

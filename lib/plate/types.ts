@@ -58,6 +58,10 @@ export interface SliceSuccess {
   stderrTail: string;
   bedMm: number;
   printTime: string;
+  /** 本次真的写进工艺预设副本的覆盖参数（逻辑名） */
+  appliedOverrides?: string[];
+  /** 该引擎未核实、被丢弃的覆盖参数：不能静默假装生效（§6.6 规则 2） */
+  droppedOverrides?: string[];
 }
 
 export interface PipelineFailure {

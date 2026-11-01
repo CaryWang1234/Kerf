@@ -1,7 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import AskAiButton from "@/components/ai/AskAiButton";
 import BomPanel from "@/components/bom/BomPanel";
 import ParamPanel from "@/components/params/ParamPanel";
 import ModelSearch from "@/components/search/ModelSearch";
@@ -31,6 +32,7 @@ import {
   setWorkbenchAssembly,
   setWorkbenchBom,
   setWorkbenchScad,
+  useWorkbenchUi,
 } from "@/lib/workbench";
 
 const AssemblyViewer = dynamic(() => import("@/components/viewport/AssemblyViewer"), {
@@ -309,6 +311,43 @@ export default function ModelPage() {
     return Object.keys(map).length > 0 ? map : null;
   }, [assembly, bomRows]);
 
+  // 建模页状态发布给 AI 快照（面板打开时自动上报）
+  useWorkbenchUi({
+    page: "model",
+    phase,
+    renderError: error ? `${error.stage}：${error.error}` : null,
+    issues: report?.issues ?? [],
+    params: params.map((item) => ({
+      name: item.name,
+      value: values[item.name] ?? item.value,
+      min: item.min,
+      max: item.max,
+    })),
+  });
+
+  const SEARCH_MIME = "application/x-kerf-search";
+  const handleViewportDrop = useCallback(
+    (event: DragEvent<HTMLElement>) => {
+      event.preventDefault();
+      const raw = event.dataTransfer.getData(SEARCH_MIME);
+      if (!raw) return;
+      try {
+        const result = JSON.parse(raw) as SearchModelResult;
+        if (result.kind === "model") void handleImportModel(result);
+        else if (result.kind === "fastener") handleInsertFastener(result);
+        else if (result.kind === "history") void handleLoadHistory(result);
+      } catch {
+        setNotice("拖入的搜索结果无效");
+      }
+    },
+    [handleImportModel, handleInsertFastener, handleLoadHistory],
+  );
+  const handleViewportDragOver = useCallback((event: DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes(SEARCH_MIME)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }, []);
+
   const status: DevStatusItem[] = [
     { label: "MODEL", value: modelName },
     { label: "KERNEL", value: "SCAD" },
@@ -365,7 +404,11 @@ export default function ModelPage() {
             </div>
           </section>
 
-          <section className="relative h-[260px] min-h-0 min-w-0 shrink-0 overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto">
+          <section
+            className="relative h-[260px] min-h-0 min-w-0 shrink-0 overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto"
+            onDrop={handleViewportDrop}
+            onDragOver={handleViewportDragOver}
+          >
             {assembly ? (
               <AssemblyViewer
                 assembly={assembly}
@@ -377,7 +420,7 @@ export default function ModelPage() {
               <ViewerState phase={phase} onRetry={() => void initialize()} />
             )}
 
-            <div className="pointer-events-auto absolute bottom-4 right-4 flex items-center gap-2 rounded-full border border-kerf-line bg-kerf-card/90 px-3 py-1.5 backdrop-blur">
+            <div className="pointer-events-auto absolute bottom-4 right-4 flex items-center gap-2 rounded-full border border-kerf-line bg-kerf-card/70 px-3 py-1.5 shadow-lg shadow-black/20 backdrop-blur-md">
               <span className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">爆炸</span>
               <input
                 type="range"
@@ -391,12 +434,12 @@ export default function ModelPage() {
             </div>
 
             {notice ? (
-              <div className="absolute left-4 bottom-16 max-w-[60%] rounded-kerf-lg border border-kerf-line bg-kerf-card/95 px-3 py-2 backdrop-blur">
+              <div className="absolute left-4 bottom-16 max-w-[60%] rounded-kerf-lg border border-kerf-line bg-kerf-card/80 px-3 py-2 shadow-lg shadow-black/20 backdrop-blur-md">
                 <p className="text-[11px] leading-5 text-kerf-fg">{notice}</p>
               </div>
             ) : null}
 
-            <span className="kerf-mono pointer-events-none absolute left-4 top-4 rounded-full border border-kerf-line bg-kerf-card/90 px-2.5 py-1 text-[9px] tracking-[0.18em] text-kerf-faint backdrop-blur">
+            <span className="kerf-mono pointer-events-none absolute left-4 top-4 rounded-full border border-kerf-line bg-kerf-card/70 px-2.5 py-1 text-[9px] tracking-[0.18em] text-kerf-faint shadow-lg shadow-black/20 backdrop-blur-md">
               220 × 220 MM · Z-UP
             </span>
 
@@ -405,7 +448,7 @@ export default function ModelPage() {
             )}
 
             {error && (
-              <div className="absolute inset-x-4 bottom-4 max-h-[72%] overflow-auto rounded-kerf-lg border border-kerf-danger/40 bg-kerf-card p-3.5">
+              <div className="absolute inset-x-4 bottom-4 max-h-[72%] overflow-auto rounded-kerf-lg border border-kerf-danger/40 bg-kerf-card/95 p-3.5 shadow-lg shadow-black/20 backdrop-blur-md">
                 <p className="kerf-mono text-[9px] uppercase tracking-[0.18em] text-kerf-danger">
                   RENDER FAILED · {error.stage}
                 </p>
@@ -418,6 +461,12 @@ export default function ModelPage() {
                     {error.stderrTail}
                   </pre>
                 ) : null}
+                <div className="mt-2.5">
+                  <AskAiButton
+                    label="让 AI 修复"
+                    prompt={`渲染失败（阶段 ${error.stage}）：${error.error}${error.hint ? `；提示：${error.hint}` : ""}。用 get_workspace 读当前源码定位问题，改完必须重新渲染直到成功；只修错误，不要改模型的功能意图。`}
+                  />
+                </div>
               </div>
             )}
           </section>
@@ -481,13 +530,21 @@ function InspectionPanel({ report }: { report: SidecarReport | null }) {
         <ReportRow label="TRIANGLES" value={report ? report.triangleCount.toLocaleString("zh-CN") : "—"} />
       </dl>
       {report && report.issues.length > 0 ? (
-        <ul className="space-y-1 border-t border-kerf-line/70 px-3 py-2">
-          {report.issues.map((issue) => (
-            <li key={issue} className="text-[10px] leading-4 text-kerf-danger">
-              {issue}
-            </li>
-          ))}
-        </ul>
+        <div className="border-t border-kerf-line/70 px-3 py-2">
+          <ul className="space-y-1">
+            {report.issues.map((issue) => (
+              <li key={issue} className="text-[10px] leading-4 text-kerf-danger">
+                {issue}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2">
+            <AskAiButton
+              label="让 AI 修复"
+              prompt={`可打印性检查报了 ${report.issues.length} 个问题：${report.issues.join("；")}。改源码把它们清零（数值问题用 set_param，结构问题用 set_scad_source），每改一次看工具返回的 report，直到 manifold、水密与最小壁厚都合格。不要靠删除特征来消掉问题。`}
+            />
+          </div>
+        </div>
       ) : null}
     </div>
   );

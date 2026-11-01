@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import AskAiButton from "@/components/ai/AskAiButton";
 import { IconClose, IconSearch } from "@/components/shell/icons";
 import { searchModels } from "@/lib/sidecar/client";
 import { SidecarError } from "@/lib/sidecar/client";
@@ -38,6 +39,8 @@ export default function ModelSearch({
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** 拖拽进行中：浮层放行 pointer-events，让 drop 落到下层视口 */
+  const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -45,6 +48,7 @@ export default function ModelSearch({
     if (open) {
       inputRef.current?.focus();
       setError(null);
+      setDragging(false);
     }
   }, [open]);
 
@@ -115,7 +119,10 @@ export default function ModelSearch({
   const handleDragStart = useCallback((event: DragEvent, result: SearchModelResult) => {
     event.dataTransfer.setData("application/x-kerf-search", JSON.stringify(result));
     event.dataTransfer.effectAllowed = "copy";
+    setDragging(true);
   }, []);
+
+  const handleDragEnd = useCallback(() => setDragging(false), []);
 
   const visibleResults = useMemo(() => results.filter((item) => item.kind !== "notice"), [results]);
   const notices = useMemo(() => results.filter((item) => item.kind === "notice"), [results]);
@@ -124,11 +131,13 @@ export default function ModelSearch({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-4 pt-[10vh] backdrop-blur-sm"
+      className={`fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-4 pt-[10vh] backdrop-blur-sm transition-opacity ${
+        dragging ? "pointer-events-none opacity-20" : "opacity-100"
+      }`}
       onClick={onClose}
     >
       <div
-        className="flex max-h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card shadow-2xl"
+        className="flex max-h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card/90 backdrop-blur-xl shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-kerf-line px-4">
@@ -145,6 +154,12 @@ export default function ModelSearch({
           />
           {searching ? (
             <span className="kerf-mono text-[10px] text-kerf-muted">搜索中…</span>
+          ) : null}
+          {query.trim() ? (
+            <AskAiButton
+              label="让 AI 帮我选"
+              prompt={`我在找「${query.trim()}」${visibleResults.length ? `，界面里已经有 ${visibleResults.length} 个候选` : ""}。用 search_models 自己搜一遍，按尺寸是否合用、能不能直接打印、要不要改来帮我挑，说明理由；标准件用 lookup_fastener 核对尺寸后写进 bom()，没有把握的料号不要编。`}
+            />
           ) : null}
           <button
             type="button"
@@ -186,6 +201,7 @@ export default function ModelSearch({
                   key={`${result.source}:${result.id}`}
                   draggable={busyId !== result.id}
                   onDragStart={(event) => handleDragStart(event, result)}
+                  onDragEnd={handleDragEnd}
                   onDoubleClick={() => handlePick(result)}
                   className="flex cursor-grab items-center gap-3 border-b border-kerf-line/60 px-4 py-2.5 hover:bg-kerf-alt active:cursor-grabbing"
                 >

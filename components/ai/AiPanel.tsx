@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import CapabilityBoundary from "@/components/ai/CapabilityBoundary";
 import RichText from "@/components/ai/RichText";
 import ToolCallCard from "@/components/ai/ToolCallCard";
 import {
@@ -15,6 +16,7 @@ import {
   IconSearch,
   IconSliders,
   IconStop,
+  IconTasks,
 } from "@/components/shell/icons";
 import {
   AiError,
@@ -29,8 +31,11 @@ import {
   streamAiChat,
   testAiModel,
   updateAiSettings,
+  updateAiContext,
   updateAiWorkspace,
 } from "@/lib/ai/client";
+import { buildWorkbenchContext, contextFingerprint } from "@/lib/ai/context";
+import { consumeAiPrompt, useAiHandoff } from "@/lib/ai/handoff";
 import type {
   AiMessage,
   AiModel,
@@ -85,6 +90,13 @@ const SUGGESTIONS = [
   "排 8 件到热床",
   "解释一下当前模型的参数",
 ];
+// 任务模式的入口示例：每条都要跑完闭环，最后一律停在「等你确认」
+const TASK_SUGGESTIONS = [
+  "修掉所有可打印性问题，排盘后切片，发送打印前停下",
+  "把当前模型走完闭环：检查、修问题、排盘、切片",
+  "按现在的装配排 8 件并切片，列出产物",
+  "检查能不能打印，缺的标准件查尺寸后列进 BOM",
+];
 
 function messageOf(error: unknown): string {
   if (error instanceof AiError) {
@@ -137,20 +149,23 @@ function AssistantBlock({ children }: { children: React.ReactNode }) {
   );
 }
 
-function EmptyState({ onPick }: { onPick: (text: string) => void }) {
+function EmptyState({ onPick, taskMode }: { onPick: (text: string) => void; taskMode: boolean }) {
+  const suggestions = taskMode ? TASK_SUGGESTIONS : SUGGESTIONS;
   return (
     <div className="mx-auto w-full max-w-[520px] text-center">
       <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-kerf-xl border border-kerf-line bg-kerf-card text-kerf-muted">
         <IconCube className="h-5 w-5" />
       </span>
       <p className="mt-5 text-[26px] font-semibold leading-tight tracking-tight text-kerf-fg">
-        我们要构建什么？
+        {taskMode ? "这次要跑完哪件事？" : "我们要构建什么？"}
       </p>
       <p className="mx-auto mt-2 max-w-[420px] text-[12.5px] leading-6 text-kerf-muted">
-        KERF AI 会先读取当前工作区，再改源码、渲染模型、排盘或检查可打印性。
+        {taskMode
+          ? "任务模式：KERF AI 先列计划，再按检查→排盘→切片的顺序逐步执行，发送打印前停下等你确认。"
+          : "KERF AI 会先读取当前工作区，再改源码、渲染模型、排盘或检查可打印性。"}
       </p>
       <div className="mt-6 grid grid-cols-1 gap-2 text-left sm:grid-cols-2">
-        {SUGGESTIONS.map((suggestion, index) => (
+        {suggestions.map((suggestion, index) => (
           <button
             key={suggestion}
             type="button"
@@ -171,6 +186,7 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
 
 export default function AiPanel({ onClose }: { onClose: () => void }) {
   const workbench = useWorkbench();
+  const handoff = useAiHandoff();
   const [models, setModels] = useState<AiModel[]>([]);
   const [modelId, setModelId] = useState("");
   const [approvalMode, setApprovalMode] = useState<"auto" | "manual">("auto");
@@ -190,6 +206,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [taskMode, setTaskMode] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [savedProviders, setSavedProviders] = useState<AiProvider[]>([]);
   const [providerDrafts, setProviderDrafts] = useState<ProviderDraft[]>([]);
@@ -425,6 +442,17 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
     if (id) void patchAiSession(id, { approvalMode: next }).catch(() => undefined);
   }
 
+  /** 任务模式会跑完整闭环，sidecar 里强制逐步确认；界面同步拨到手动，避免显示与实际不符。 */
+  function toggleTaskMode() {
+    const next = !taskMode;
+    setTaskMode(next);
+    if (!next || approvalMode === "manual") return;
+    setApprovalMode("manual");
+    void updateAiSettings({ approvalMode: "manual" }).catch(() => undefined);
+    const id = sessionIdRef.current;
+    if (id) void patchAiSession(id, { approvalMode: "manual" }).catch(() => undefined);
+  }
+
   async function stop() {
     abortRef.current?.abort();
     const id = sessionIdRef.current;
@@ -470,6 +498,32 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /**
+   * 工作台快照自动上报：页面状态一变就推给会话，模型下一轮看得见用户此刻的界面。
+   * 指纹去重避免同一状态反复写库；失败清空指纹，下一轮自然重试。
+   */
+  const contextFingerprintRef = useRef("");
+
+  function pushContext(sessionIdOverride?: string): Promise<void> {
+    const id = sessionIdOverride ?? sessionIdRef.current;
+    if (!id) return Promise.resolve();
+    const context = buildWorkbenchContext(workbench);
+    const fingerprint = contextFingerprint(context);
+    if (fingerprint === contextFingerprintRef.current) return Promise.resolve();
+    contextFingerprintRef.current = fingerprint;
+    return updateAiContext(id, context)
+      .then(() => undefined)
+      .catch(() => {
+        contextFingerprintRef.current = "";
+      });
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(pushContext, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workbench, sessionId]);
+
   async function send() {
     const text = input.trim();
     if (!text || running) return;
@@ -494,6 +548,21 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
         activeId = created.session.id;
       }
 
+      // 发送前确保快照是最新的：首条消息也要带上用户此刻的页面状态
+      await pushContext(activeId);
+
+      // 「让 AI 修复/诊断」这类入口依赖源码：会话里的代码不是当前这份就先补一次同步（不触发渲染）
+      const scad = workbench.scad;
+      if (scad && workspace?.source !== scad.source) {
+        const synced = await updateAiWorkspace(activeId, {
+          source: scad.source,
+          values: scad.values,
+          modelName: scad.modelName,
+          render: false,
+        }).catch(() => null);
+        if (synced?.workspace) setWorkspace(synced.workspace);
+      }
+
       const controller = new AbortController();
       abortRef.current = controller;
       setRunning(true);
@@ -501,7 +570,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
 
       for await (const event of streamAiChat(
         activeId,
-        { message: text, model: modelId || undefined, approvalMode },
+        { message: text, model: modelId || undefined, approvalMode, taskMode },
         controller.signal,
       )) {
         switch (event.type) {
@@ -628,6 +697,17 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
     element.style.height = `${Math.min(element.scrollHeight, 176)}px`;
   }, [input]);
 
+  /**
+   * 「交给 AI」入口填进来的请求：只写输入框并聚焦，发不发送由用户决定。
+   * 面板在关闭态是卸载的，所以入口先经 handoff store 把面板打开，这里再取走文本。
+   */
+  useEffect(() => {
+    if (!handoff.prompt) return;
+    setInput(handoff.prompt);
+    consumeAiPrompt();
+    inputRef.current?.focus();
+  }, [handoff.prompt]);
+
   const doneTodos = todos.filter((todo) => todo.status === "done").length;
   const render = workspace?.render;
   const connected = !loading && Boolean(sessionId);
@@ -655,7 +735,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-label="KERF AI"
-        className="kerf-pop kerf-window-in relative flex h-full w-full flex-col overflow-hidden border-kerf-line bg-kerf-bg md:h-[min(840px,calc(100vh-32px))] md:max-w-[1140px] md:rounded-kerf-3xl md:border"
+        className="kerf-pop kerf-window-in relative flex h-full w-full flex-col overflow-hidden border-kerf-line bg-kerf-bg/85 backdrop-blur-2xl md:h-[min(840px,calc(100vh-32px))] md:max-w-[1140px] md:rounded-kerf-3xl md:border"
       >
         <div className="flex min-h-0 flex-1">
           <aside className="hidden w-[272px] shrink-0 flex-col border-r border-kerf-line bg-kerf-alt/70 lg:flex">
@@ -788,10 +868,11 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
                 </span>
                 <span className="kerf-mono text-[9px] text-kerf-faint">ESC</span>
               </div>
+              <CapabilityBoundary />
             </div>
           </aside>
 
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-kerf-bg">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex h-14 shrink-0 items-center gap-2 border-b border-kerf-line px-4 lg:px-5">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="flex shrink-0 items-center gap-1.5">
@@ -871,7 +952,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
 
                 {showEmpty ? (
                   <div className="flex flex-1 items-center justify-center py-6">
-                    <EmptyState onPick={pickSuggestion} />
+                    <EmptyState onPick={pickSuggestion} taskMode={taskMode} />
                   </div>
                 ) : null}
 
@@ -1022,7 +1103,13 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
                           void send();
                         }
                       }}
-                      placeholder={running ? "生成中…可先输入，完成后再发送" : "随心输入，描述你想做的修改…"}
+                      placeholder={
+                        running
+                          ? "生成中…可先输入，完成后再发送"
+                          : taskMode
+                            ? "说出目标，AI 先列计划再逐步执行…"
+                            : "随心输入，描述你想做的修改…"
+                      }
                       className="kerf-no-scrollbar max-h-44 w-full resize-none bg-transparent px-3 pb-1 pt-2.5 text-[13.5px] leading-6 text-kerf-fg outline-none placeholder:text-kerf-faint"
                     />
                     <div className="flex items-center gap-1 px-0.5 pb-0.5">
@@ -1044,12 +1131,33 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
                       </button>
                       <button
                         type="button"
-                        onClick={toggleApproval}
+                        onClick={toggleTaskMode}
                         disabled={running}
+                        aria-pressed={taskMode}
                         title={
-                          approvalMode === "auto"
-                            ? "工具自动执行，可切换为手动审批"
-                            : "改写源码/参数前需要你批准"
+                          taskMode
+                            ? "任务模式：先列计划再逐步执行闭环，每步改写都要你批准"
+                            : "开启任务模式：AI 先列计划，再按渲染→检查→排盘→切片→发送的闭环逐步执行"
+                        }
+                        className={`kerf-mono flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[10px] transition disabled:opacity-40 ${
+                          taskMode
+                            ? "border-kerf-accent bg-kerf-accent-soft text-kerf-accent"
+                            : "border-kerf-line text-kerf-muted hover:border-kerf-line-strong hover:text-kerf-fg"
+                        }`}
+                      >
+                        <IconTasks className="h-3 w-3" />
+                        任务模式
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleApproval}
+                        disabled={running || taskMode}
+                        title={
+                          taskMode
+                            ? "任务模式固定逐步确认"
+                            : approvalMode === "auto"
+                              ? "工具自动执行，可切换为手动审批"
+                              : "改写源码/参数前需要你批准"
                         }
                         className={`kerf-mono flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[10px] transition disabled:opacity-40 ${
                           approvalMode === "manual"
@@ -1135,7 +1243,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
             role="dialog"
             aria-modal="true"
             aria-label="模型管理"
-            className="kerf-pop flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-bg shadow-2xl"
+            className="kerf-pop flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-bg/90 backdrop-blur-xl shadow-2xl"
           >
             <div className="flex h-12 shrink-0 items-center justify-between border-b border-kerf-line px-4">
               <div className="flex items-center gap-2">
