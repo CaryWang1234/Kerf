@@ -1,30 +1,29 @@
 import { useId } from "react";
 
-const LEFT = "M120 44 48 84V172L120 211.6Z";
-const RIGHT = "M136 44.4 208 84V172L136 211.6Z";
-const SEAMS = "M48 84L120 120M208 84L136 120";
+const BODY = "M112 66 196 108 196 192 112 234 28 192 28 108Z";
+const KERF = "M-131.37 -133.09 101.15 -249.35 254.1 56.55 21.58 172.81Z";
+const SEAM = "M112 150V234";
 
-export function KerfMark({ className = "" }: { className?: string }) {
+export function KerfMark({
+  className = "",
+  tone = "ink",
+}: {
+  className?: string;
+  tone?: "ink" | "accent";
+}) {
   const maskId = `kerf-mark-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   return (
-    <svg
-      viewBox="48 44 160 167.6"
-      className={className}
-      fill="currentColor"
-      aria-hidden="true"
-    >
+    <svg viewBox="20 38 188 204" className={className} aria-hidden="true">
       <defs>
         <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
-          <path fill="#fff" d={LEFT} />
-          <path fill="#fff" d={RIGHT} />
-          <path fill="none" stroke="#000" strokeWidth="10" d={SEAMS} />
+          <rect width="256" height="256" fill="#fff" />
+          <path fill="#000" d={KERF} />
+          <path fill="none" stroke="#000" strokeWidth="7" d={SEAM} />
         </mask>
       </defs>
-      <g mask={`url(#${maskId})`}>
-        <path d={LEFT} />
-        <path d={RIGHT} />
-      </g>
+      <circle cx="166" cy="80" r="34" fill={tone === "accent" ? "var(--kerf-sun)" : "currentColor"} />
+      <path d={BODY} fill="currentColor" mask={`url(#${maskId})`} />
     </svg>
   );
 }

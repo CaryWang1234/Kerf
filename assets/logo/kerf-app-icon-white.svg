@@ -1,16 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <rect width="256" height="256" rx="56" fill="#FFFFFF"/>
-  <svg x="35.91" y="30.5" width="184.18" height="195" viewBox="48 43.3 160 169.4">
+  <svg x="38.80" y="30.50" width="178.40" height="195.00" viewBox="24.00 42.00 180.00 196.00">
     <defs>
-      <mask id="seams" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
-        <path fill="#fff" d="M122 44.2 48 84V172L122 211.8Z"/>
-        <path fill="#fff" d="M134 43.3 208 84V172L134 212.7Z"/>
-        <path fill="none" stroke="#000" stroke-width="7" d="M48 84L122 121M208 84L134 121"/>
+      <mask id="kerf" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+        <rect width="256" height="256" fill="#fff"/>
+        <path fill="#000" d="M -131.37 -133.09 L 101.15 -249.35 L 254.10 56.55 L 21.58 172.81 Z"/>
+        <path fill="none" stroke="#000" stroke-width="7" d="M 112.00 150.00 L 112.00 234.00"/>
       </mask>
     </defs>
-    <g fill="#000000" mask="url(#seams)">
-      <path d="M122 44.2 48 84V172L122 211.8Z"/>
-      <path d="M134 43.3 208 84V172L134 212.7Z"/>
-    </g>
+    <circle cx="166.00" cy="80.00" r="34.00" fill="#F2C14E"/>
+    <path fill="#000000" mask="url(#kerf)" d="M 112.00 66.00 L 196.00 108.00 L 196.00 192.00 L 112.00 234.00 L 28.00 192.00 L 28.00 108.00 Z"/>
   </svg>
 </svg>

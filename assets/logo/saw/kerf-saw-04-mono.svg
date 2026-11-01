@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs>
+  <mask id="kerf" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+    <rect width="256" height="256" fill="#fff"/>
+    <path d="M -131.37 -133.09 L 101.15 -249.35 L 254.10 56.55 L 21.58 172.81 Z" fill="#000"/>
+    <path d="M 112.00 150.00 L 112.00 234.00" fill="none" stroke="#000" stroke-width="7"/>
+  </mask>
+</defs>
+  <circle cx="166.00" cy="80.00" r="34.00" fill="#000000"/>
+  <path d="M 112.00 66.00 L 196.00 108.00 L 196.00 192.00 L 112.00 234.00 L 28.00 192.00 L 28.00 108.00 Z" fill="#000000" mask="url(#kerf)"/>
+</svg>

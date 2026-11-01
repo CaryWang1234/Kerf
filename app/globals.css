@@ -18,6 +18,7 @@
   --kerf-danger: #ff6b6b;
   --kerf-ok: #7ee2a8;
   --kerf-warn: #f2c14e;
+  --kerf-sun: #f2c14e;
   --kerf-hover: rgba(255, 255, 255, 0.06);
   --kerf-active: rgba(255, 255, 255, 0.1);
   --kerf-elevated: #161616;
@@ -44,6 +45,8 @@ html[data-theme="light"] {
   --kerf-danger: #b91c1c;
   --kerf-ok: #15803d;
   --kerf-warn: #9a5b12;
+  /* 品牌色不随主题换色相：太阳只在反色块上出现 */
+  --kerf-sun: #f2c14e;
   --kerf-hover: rgba(38, 38, 38, 0.05);
   --kerf-active: rgba(38, 38, 38, 0.08);
   --kerf-elevated: #ededed;
@@ -69,6 +72,7 @@ html[data-theme="light"] {
   --color-kerf-danger: var(--kerf-danger);
   --color-kerf-ok: var(--kerf-ok);
   --color-kerf-warn: var(--kerf-warn);
+  --color-kerf-sun: var(--kerf-sun);
   --color-kerf-hover: var(--kerf-hover);
   --color-kerf-active: var(--kerf-active);
   --color-kerf-elevated: var(--kerf-elevated);

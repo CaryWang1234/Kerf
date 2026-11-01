@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kerf — saw mark</title>
+    <style>
+      :root { --ink: #000; --paper: #fff; --line: #e6e6e6; --muted: #8a8a8a; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: var(--paper); color: var(--ink); }
+      body { font-family: "Segoe UI", "HarmonyOS Sans SC", "Noto Sans SC", sans-serif; }
+      .kf-wrap { max-width: 1180px; margin: 0 auto; padding: 44px clamp(20px, 5vw, 64px) 64px; }
+      .kf-top { display: flex; justify-content: space-between; gap: 24px; font: 10px/1 ui-monospace, Consolas, monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+      .kf-lead { margin: 22px 0 0; max-width: 560px; font-size: 14px; line-height: 1.85; color: #3a3a3a; }
+      .kf-lead b { font-weight: 600; }
+      .kf-rule { height: 1px; background: var(--line); margin: 44px 0 22px; }
+      .kf-label { font: 10px/1 ui-monospace, Consolas, monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+      .kf-row { display: flex; align-items: flex-end; gap: 22px; padding: 24px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+      .kf-cap { width: 132px; flex: none; font: 10px/1.5 ui-monospace, Consolas, monospace; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; padding-bottom: 8px; }
+      .kf-cell { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+      .kf-cell span { font: 9px/1 ui-monospace, Consolas, monospace; color: #adadad; }
+      img { display: block; }
+      .kf-tile { border-radius: 22%; overflow: hidden; background: #000; display: grid; place-items: center; }
+      .kf-tile img { width: 74%; height: 74%; }
+      .kf-dark { background: #0a0a0a; margin-top: 24px; border-radius: 18px; padding: 26px 28px; }
+      .kf-dark .kf-label { color: #777; }
+      .kf-dark img { margin-top: 18px; width: 100%; height: auto; }
+      .kf-note { font-size: 12px; line-height: 1.9; color: #777; max-width: 420px; }
+      .kf-foot { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--line); font: 9px/1.8 ui-monospace, Consolas, monospace; color: var(--muted); letter-spacing: .07em; text-transform: uppercase; }
+    </style>
+  </head>
+  <body>
+    <main class="kf-wrap">
+      <div class="kf-top"><span>KERF / SAW MARK</span><span>2026 · 11</span></div>
+
+      <p class="kf-lead"><b>00 是原稿，其余是改过的。</b>改动只有四处：黑色块从「实心三角」收成有脊有梢的锯条；等腰齿改成带前角的齿；立方体回到画面里，顶部被一道 2:1 的直锯缝切掉（02/04 不带齿痕、不留上层碎条）；强调色对齐 <code>--kerf-warn</code> #F2C14E。</p>
+
+      <div class="kf-rule"></div>
+
+      <div class="kf-row">
+        <div class="kf-cap">00 · original</div>
+        <div class="kf-cell"><img src="kerf-saw-00-original.svg" width="208" height="208" /><span>208</span></div>
+        <div class="kf-cell"><img src="kerf-saw-00-original.svg" width="64" height="64" /><span>64</span></div>
+        <div class="kf-cell"><img src="kerf-saw-00-original.svg" width="32" height="32" /><span>32</span></div>
+        <div class="kf-cell"><img src="kerf-saw-00-original.svg" width="16" height="16" /><span>16</span></div>
+      </div>
+
+      <div class="kf-row">
+        <div class="kf-cap">01 · saw + sun<br />hero</div>
+        <div class="kf-cell"><img src="kerf-saw-01.svg" width="208" height="208" /><span>208</span></div>
+        <div class="kf-cell"><img src="kerf-saw-01.svg" width="64" height="64" /><span>64</span></div>
+        <div class="kf-cell"><img src="kerf-saw-01.svg" width="32" height="32" /><span>32</span></div>
+        <p class="kf-note">渐窄的锯条（梢部 12/256、根部 58/256）＋ 7 齿带前角。只用于 ≥96px：齿在 32px 以下会糊成一条边。</p>
+      </div>
+
+      <div class="kf-row">
+        <div class="kf-cap">02 · kerf<br />through cube</div>
+        <div class="kf-cell"><img src="kerf-saw-02-cube.svg" width="208" height="208" /><span>208</span></div>
+        <div class="kf-cell"><img src="kerf-saw-02-cube.svg" width="64" height="64" /><span>64</span></div>
+        <div class="kf-cell"><img src="kerf-saw-02-cube.svg" width="32" height="32" /><span>32</span></div>
+        <p class="kf-note">缝按 2:1 走，与立方体顶面的棱平行；缝以上整块去掉，不留那截细条。太阳收到 (166,80)，被切口压住下面约五分之一。代价是：没有第二层表面，这道缝就不再读成"锯开的缝"，只读成"被锯掉顶的块"——要保住缝的语义，就得把上层那块留回来。</p>
+      </div>
+
+      <div class="kf-row">
+        <div class="kf-cap">03 · small</div>
+        <div class="kf-cell"><img src="kerf-saw-03-small.svg" width="208" height="208" /><span>208</span></div>
+        <div class="kf-cell"><img src="kerf-saw-03-small.svg" width="64" height="64" /><span>64</span></div>
+        <div class="kf-cell"><img src="kerf-saw-03-small.svg" width="32" height="32" /><span>32</span></div>
+        <div class="kf-cell"><img src="kerf-saw-03-small.svg" width="16" height="16" /><span>16</span></div>
+      </div>
+
+      <div class="kf-row">
+        <div class="kf-cap">05 · micro</div>
+        <div class="kf-cell"><img src="kerf-saw-05-micro.svg" width="208" height="208" /><span>208</span></div>
+        <div class="kf-cell"><img src="kerf-saw-05-micro.svg" width="64" height="64" /><span>64</span></div>
+        <div class="kf-cell"><img src="kerf-saw-05-micro.svg" width="32" height="32" /><span>32</span></div>
+        <div class="kf-cell"><img src="kerf-saw-05-micro.svg" width="16" height="16" /><span>16</span></div>
+        <p class="kf-note">2 齿、粗身、大日，占满画框。16/20px 只用这一版。</p>
+      </div>
+
+      <div class="kf-row">
+        <div class="kf-cap">04 · one ink</div>
+        <div class="kf-cell"><img src="kerf-saw-04-mono.svg" width="208" height="208" /><span>208</span></div>
+        <div class="kf-cell"><img src="kerf-saw-04-mono.svg" width="64" height="64" /><span>64</span></div>
+        <div class="kf-cell"><img src="kerf-saw-04-mono.svg" width="32" height="32" /><span>32</span></div>
+        <p class="kf-note">与 02 同一套几何，只把强调色换成墨色。单色、烫印、雕刻用这版。</p>
+      </div>
+
+      <div class="kf-row">
+        <div class="kf-cap">app icon</div>
+        <div class="kf-cell"><div class="kf-tile" style="width:128px;height:128px"><img src="kerf-saw-02-cube-white.svg" alt="" /></div><span>128 / 02</span></div>
+        <div class="kf-cell"><div class="kf-tile" style="width:64px;height:64px"><img src="kerf-saw-02-cube-white.svg" alt="" /></div><span>64 / 02</span></div>
+        <div class="kf-cell"><div class="kf-tile" style="width:32px;height:32px"><img src="kerf-saw-05-micro-white.svg" alt="" /></div><span>32 / 05</span></div>
+        <div class="kf-cell"><div class="kf-tile" style="width:16px;height:16px;border-radius:4px"><img src="kerf-saw-05-micro-white.svg" alt="" /></div><span>16 / 05</span></div>
+      </div>
+
+      <section class="kf-dark">
+        <div class="kf-label">REVERSED — 01 / 02 / 03 / 04 / 05</div>
+        <img src="pixels.png" alt="16、24、32 像素实测放大" />
+      </section>
+
+      <footer class="kf-foot">
+        <span>assets/logo/saw · gen.py 重画，pixels.py 实测 16/24/32</span>
+        <span>ONE ACCENT · NO GRADIENT · 1 KERF = 7/256</span>
+      </footer>
+    </main>
+  </body>
+</html>
