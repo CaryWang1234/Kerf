@@ -1,20 +1,19 @@
 # TODO List for KERF
 
- - 1.添加GH Actions CI/CD 以及更多守卫（如mojibake guard）
- - 2.编写应用版本管理
- - 3.集成swdraw(SolidCLI)
- - 4.添加更高级、更多的切片参数输入
- - 5.做多核的模型生成，不止OpenSCAD
- - 6.添加.stp .step等更多格式的支持
- - 7.集成XplorePrint的g3d,增强版本管理
- - 8.继续增强AI功能，做到AI控制所有
- - 9.增加装配体与项目管理
+## 未完成（2026-11-01 清理）
 
-## 状态（2026-11-01）
+ - 3.集成 swdraw（SolidCLI）
+ - 5.多内核模型生成（不止 OpenSCAD）与 6.STEP/.stp 支持——两件卡在同一颗依赖：trimesh 读 STEP 需要 OCC（cadquery-ocp ≈200MB），会撑大 sidecar 与安装包，OpenSCAD 2026.10 也不读 STEP。要先决定这颗依赖是否引入
+ - 7.集成 XplorePrint 的 g3d，增强版本管理
+ - 8.AI 控制所有——动作总线 / 任务模式 / MCP 由总线派生已就位，仍差装配与项目管理类动作入表
+ - 9.装配体与项目管理
+ - 未实测的尾巴：Orca 引擎的切片参数生效性（本机只有 Bambu）
 
- - 1 ✅ CI/CD 已建：`.github/workflows/ci.yml`（guards / web / server 三 job）+ `release.yml`（打 tag 出安装包）；守卫新增 `scripts/check_mojibake.mjs`、`scripts/version.mjs --check`，聚合入口 `pnpm check`
- - 2 ✅ 版本单一来源：`package.json` 为真值，`server/app_version.py` 供运行时；`pnpm version:set X` 同步 4 个落点，Kerf.exe 补上 Windows 版本资源，壳层页脚回显 v<version>
- - 6 ◐ 本地导入已支持 .obj / .ply / .off（无新依赖，samples 已补齐并纳入走查）；**.step/.stp 未做**——trimesh 读 STEP 依赖 OCC（cadquery-ocp 约 200MB），会撑大 sidecar 与安装包，OpenSCAD 2026.10 也不支持 STEP，需先决定是否引入该依赖
- - 4 ✅ 切片参数已扩到 10 项（首层层高、顶/底壳层数、支撑阈值角、支撑类型、裙边宽度等）：`server/slicers/params.py` 为单一来源，越界拒绝而非钳制，按引擎 ini 键下发并回读 applied/dropped；宪法先行改为 §6.6 封闭清单。Bambu 之外（Orca）本机未装，参数生效性未实测
- - 8 ◐ AI 侧已接入动作总线（`server/bus.py` 一份声明供 UI/AI/MCP 三家）、工作台快照自动注入、任务模式闭环（建模→切片→发送逐步确认）、MCP 工具由总线派生；「控制所有」仍差装配/项目管理类动作入表
- - 3 / 5 / 7 / 9 未动。其中 5（多内核）与 6 的 STEP 卡在同一个 OCC 依赖上
+## 已完成
+
+ - 1 CI/CD 与守卫、2 版本单一来源、4 切片参数 10 项（§6.6 封闭清单）、6 的本地导入部分（.obj/.ply/.off）
+ - 跨页零件状态：三页共用 `lib/workbench` 单例，「渲染」才是认领当前零件的动作，挂载不再冲掉导入件
+ - 零件工具与导入透明度：缩放、垫底到 Z=0、减面阈值可见可关；缩放/垫底/减面的事实写进 `provenance.lineage` 并在界面显示，meshopt 减不动时不再报成已减面
+ - 品牌标改为「立方体＋斜锯缝＋太阳」，页面与打包图标由 `assets/logo/saw/build_family.py` 同源生成，带防漂移断言
+
+细节看 git log 与 CLAUDE.md；本文件只留还没做的事。
