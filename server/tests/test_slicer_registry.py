@@ -148,11 +148,16 @@ def test_selection_persists_overrides_and_rejects_paths(profile_root):
     )
 
     assert snapshot["ready"] is True
-    assert snapshot["overrides"] == {
-        "layerHeightMm": 0.28,
-        "infillPct": 15.0,
-        "support": True,
-    }
+    overrides = snapshot["overrides"]
+    assert overrides["layerHeightMm"] == 0.28
+    assert overrides["infillPct"] == 15.0
+    assert overrides["support"] is True
+    # 清单是封闭的：表里其余参数保持"跟随预设"，前端靠 overrideSpecs 渲染，不再手抄
+    assert set(overrides) == set(registry.DEFAULT_OVERRIDES)
+    specs = snapshot["overrideSpecs"]
+    assert [item["key"] for item in specs] == list(registry.DEFAULT_OVERRIDES)
+    assert all(item["applies"] for item in specs), "bambu 已核实全部键"
+
     stored = registry.read_settings()
     assert stored["selections"]["bambu"]["machine"] == str(machine)
     assert stored["overrides"]["support"] is True

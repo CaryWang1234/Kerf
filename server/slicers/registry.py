@@ -11,10 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from config import DATA_DIR
+from slicers import params as slice_params
 
 SETTINGS_PATH = DATA_DIR / "slicer_settings.json"
 CATEGORIES = ("machine", "process", "filament")
-DEFAULT_OVERRIDES = {"layerHeightMm": None, "infillPct": None, "support": None}
+# 覆盖参数的唯一来源是 slicers/params.py（CLAUDE.md §6.6）；这里只转发，不再各写一份
+DEFAULT_OVERRIDES = slice_params.DEFAULT_OVERRIDES
+normalize_overrides = slice_params.normalize_overrides
 DEFAULT_SETTINGS = {"engine": "", "selections": {}, "overrides": dict(DEFAULT_OVERRIDES)}
 SOURCE_ORDER = {"user": 0, "downloaded": 1, "system": 2, "install": 3}
 
@@ -609,6 +612,7 @@ def _resolve_engine(
             "process": None,
             "filament": None,
             "overrides": normalize_overrides(settings.get("overrides")),
+            "overrideSpecs": slice_params.specs(engine.id),
             "bedMm": info.get("bedMm"),
             "bedMmMin": info.get("bedMmMin"),
             "machines": [
@@ -640,6 +644,7 @@ def _resolve_engine(
         "process": _preset_payload(process),
         "filament": _preset_payload(filament),
         "overrides": normalize_overrides(settings.get("overrides")),
+        "overrideSpecs": slice_params.specs(engine.id),
         "bedMm": info.get("bedMm"),
         "bedMmMin": info.get("bedMmMin"),
         "machines": [
@@ -674,39 +679,6 @@ def write_settings(settings: dict) -> None:
     temp_path.replace(SETTINGS_PATH)
 
 
-def normalize_overrides(raw: dict | None) -> dict:
-    result = dict(DEFAULT_OVERRIDES)
-    if not isinstance(raw, dict):
-        return result
-    layer = raw.get("layerHeightMm")
-    if layer not in (None, ""):
-        try:
-            value = float(layer)
-        except (TypeError, ValueError) as error:
-            raise ValueError("层高必须是数字") from error
-        if not 0.04 <= value <= 1.0:
-            raise ValueError("层高需在 0.04–1.0 mm 之间")
-        result["layerHeightMm"] = round(value, 3)
-    infill = raw.get("infillPct")
-    if infill not in (None, ""):
-        try:
-            value = float(infill)
-        except (TypeError, ValueError) as error:
-            raise ValueError("填充必须是数字") from error
-        if not 0 <= value <= 100:
-            raise ValueError("填充需在 0–100% 之间")
-        result["infillPct"] = round(value, 1)
-    support = raw.get("support")
-    if support is not None:
-        if isinstance(support, bool):
-            result["support"] = support
-        elif isinstance(support, str) and support.lower() in {"1", "0", "true", "false"}:
-            result["support"] = support.lower() in {"1", "true"}
-        else:
-            raise ValueError("支撑必须是布尔值")
-    return result
-
-
 def _no_engine_snapshot(settings: dict) -> dict:
     return {
         "engine": None,
@@ -718,6 +690,7 @@ def _no_engine_snapshot(settings: dict) -> dict:
         "process": None,
         "filament": None,
         "overrides": normalize_overrides(settings.get("overrides")),
+        "overrideSpecs": slice_params.specs(None),
         "bedMm": None,
         "bedMmMin": None,
         "machines": [],
