@@ -19,6 +19,9 @@ export type ImportErrorCode =
   | "empty_file"
   | "invalid_stl"
   | "invalid_glb"
+  | "invalid_obj"
+  | "invalid_ply"
+  | "invalid_off"
   | "unsupported_format"
   | "unsupported_glb_feature"
   | "no_geometry";
@@ -227,7 +230,7 @@ const DEFAULT_MATERIAL = {
 
 export interface BuildAssemblyInput {
   fileName: string;
-  format: "stl" | "glb" | "scad";
+  format: "stl" | "glb" | "obj" | "ply" | "off" | "scad";
   mesh: RawMesh;
   printability?: PrintabilityReport;
   provenance?: Partial<Provenance>;

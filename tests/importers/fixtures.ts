@@ -174,6 +174,115 @@ export function triangleGlb(options: TriangleGlbOptions = {}): ArrayBuffer {
 }
 
 /* ------------------------------------------------------------------ */
+/* OBJ / PLY / OFF                                                     */
+/* ------------------------------------------------------------------ */
+
+/** 四面体的 4 个唯一顶点与面索引（与 TETRA_TRIANGLES 同一几何） */
+const TETRA_VERTICES: [number, number, number][] = [
+  [0, 0, 0],
+  [0, 10, 0],
+  [10, 0, 0],
+  [0, 0, 10],
+];
+const TETRA_FACES: [number, number, number][] = [
+  [0, 1, 2],
+  [0, 2, 3],
+  [0, 3, 1],
+  [2, 1, 3],
+];
+
+function textBytes(text: string): ArrayBuffer {
+  return new TextEncoder().encode(text).buffer as ArrayBuffer;
+}
+
+export function tetraObj(): ArrayBuffer {
+  const lines = ["# kerf obj fixture", "o tetra"];
+  for (const vertex of TETRA_VERTICES) lines.push(`v ${vertex[0]} ${vertex[1]} ${vertex[2]}`);
+  for (const face of TETRA_FACES) lines.push(`f ${face.map((index) => index + 1).join(" ")}`);
+  return textBytes(`${lines.join("\n")}\n`);
+}
+
+/** OBJ 的面引用 vt/vn 与负索引的写法，验证解析只取第一段并处理相对索引 */
+export function tetraObjWithNormals(): ArrayBuffer {
+  const lines = ["v 0 0 0", "v 0 10 0", "v 10 0 0", "v 0 0 10"];
+  lines.push("vn 0 0 -1", "vt 0 0");
+  lines.push("f 1//1 2//1 3//1");
+  lines.push("f -1 -2 -3");
+  return textBytes(`${lines.join("\n")}\n`);
+}
+
+export function tetraOff(): ArrayBuffer {
+  const lines = ["OFF", `${TETRA_VERTICES.length} ${TETRA_FACES.length} 0`];
+  for (const vertex of TETRA_VERTICES) lines.push(`${vertex[0]} ${vertex[1]} ${vertex[2]}`);
+  for (const face of TETRA_FACES) lines.push(`3 ${face.join(" ")}`);
+  return textBytes(`${lines.join("\n")}\n`);
+}
+
+export function tetraPlyAscii(): ArrayBuffer {
+  const lines = [
+    "ply",
+    "format ascii 1.0",
+    "comment kerf fixture",
+    `element vertex ${TETRA_VERTICES.length}`,
+    "property float x",
+    "property float y",
+    "property float z",
+    `element face ${TETRA_FACES.length}`,
+    "property list uchar int vertex_indices",
+    "end_header",
+  ];
+  for (const vertex of TETRA_VERTICES) lines.push(`${vertex[0]} ${vertex[1]} ${vertex[2]}`);
+  for (const face of TETRA_FACES) lines.push(`3 ${face.join(" ")}`);
+  return textBytes(`${lines.join("\n")}\n`);
+}
+
+/**
+ * 二进制 PLY，故意带上 trimesh 会写的额外 `property ushort stl` 面属性，
+ * 用来证明跳读非几何字段是对的。
+ */
+export function tetraPlyBinary(): ArrayBuffer {
+  const header = [
+    "ply",
+    "format binary_little_endian 1.0",
+    `element vertex ${TETRA_VERTICES.length}`,
+    "property float x",
+    "property float y",
+    "property float z",
+    `element face ${TETRA_FACES.length}`,
+    "property list uchar int vertex_indices",
+    "property ushort stl",
+    "end_header",
+    "",
+  ].join("\n");
+  const headerBytes = new TextEncoder().encode(header);
+  const vertexBytes = TETRA_VERTICES.length * 12;
+  // 每个面：1 字节计数 + 3 × int32 索引 + 2 字节 stl 属性
+  const faceBytes = TETRA_FACES.length * (1 + 12 + 2);
+  const buffer = new ArrayBuffer(headerBytes.length + vertexBytes + faceBytes);
+  new Uint8Array(buffer, 0, headerBytes.length).set(headerBytes);
+
+  const view = new DataView(buffer);
+  let offset = headerBytes.length;
+  for (const vertex of TETRA_VERTICES) {
+    for (const value of vertex) {
+      view.setFloat32(offset, value, true);
+      offset += 4;
+    }
+  }
+  for (const face of TETRA_FACES) {
+    view.setUint8(offset, 3);
+    offset += 1;
+    for (const index of face) {
+      view.setInt32(offset, index, true);
+      offset += 4;
+    }
+    view.setUint16(offset, 0, true);
+    offset += 2;
+  }
+  return buffer;
+}
+
+/* ------------------------------------------------------------------ */
 /* 网格                                                                */
 /* ------------------------------------------------------------------ */
 
