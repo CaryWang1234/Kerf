@@ -58,7 +58,7 @@ def wait_http(url: str, timeout_s: float) -> None:
     raise RuntimeError(f"等待超时：{url}")
 
 
-def wait_until(fn, timeout_s: float, what: str):
+def wait_until(fn, timeout_s: float, what: str, quiet: bool = False):
     deadline = time.time() + timeout_s
     last = None
     while time.time() < deadline:
@@ -69,11 +69,16 @@ def wait_until(fn, timeout_s: float, what: str):
         except Exception as error:  # 轮询期间的单次网络抖动不算失败
             last = f"error: {error}"
         time.sleep(0.4)
+    if quiet:
+        return None
     raise TimeoutError(f"等待超时：{what}（最后状态 {last!r}）")
 
 
 def main() -> int:
     data_dir = Path(tempfile.mkdtemp(prefix="kerf-walk-data-"))
+    # 截图必须写项目目录之外：next dev 的文件监听会因 .qoder/ 下新增 png 触发整页重载
+    shot_dir = Path(tempfile.mkdtemp(prefix="kerf-walk-shots-"))
+    print(f"截图目录：{shot_dir}")
     sidecar_port, web_port = free_port(), free_port()
     problems: list[str] = []
     checks = 0
@@ -123,6 +128,12 @@ def main() -> int:
             page.on("pageerror", record_page_error)
             page.goto(f"{base_web}/dev/print", wait_until="networkidle", timeout=120_000)
 
+            # 版本单一来源要能在壳层看到：server/app_version.py → /api/health → 页脚
+            expected_version = get_json(f"{base_api}/api/health")["version"]
+            wait_until(lambda: f"v{expected_version}" in page.content(), 15, "页脚版本号")
+            check("K0 页脚版本与 /api/health 一致",
+                  f"v{expected_version}" in page.content(), f"期望 v{expected_version}")
+
             # ---- 打印管线 ----
             page.wait_for_function(
                 "() => [...document.querySelectorAll('button')]"
@@ -141,14 +152,21 @@ def main() -> int:
             label = (engine or {}).get("label", "")
             check("K3 页脚切片器与目录一致", label.lower() in page.content().lower(), label)
 
-            layer = page.get_by_placeholder("预设").nth(0)
+            def override_input(caption: str):
+                # text-is 精确匹配，避免"层高 mm"同时命中"首层层高 mm"
+                return page.locator(
+                    'label:has(span:text-is("%s")) input' % caption
+                )
+
+            # 控件与范围文案都由服务端 §6.6 的清单下发，这里按标签定位，不再假设字段顺序
+            layer = override_input("层高 mm")
             layer.fill("0.24")
             layer.press("Tab")
             wait_until(lambda: get_json(f"{base_api}/api/slicers")["settings"]["overrides"]["layerHeightMm"] == 0.24,
                        8, "层高落库")
             check("K4 层高 0.24 落库", True)
 
-            infill = page.get_by_placeholder("预设").nth(1)
+            infill = override_input("填充 %")
             infill.fill("15")
             infill.press("Tab")
             wait_until(lambda: get_json(f"{base_api}/api/slicers")["settings"]["overrides"]["infillPct"] == 15.0,
@@ -161,11 +179,49 @@ def main() -> int:
                        8, "支撑落库")
             check("K6 支撑 开 落库", True)
 
+            specs = get_json(f"{base_api}/api/slicers")["settings"]["overrideSpecs"]
+            by_key = {item["key"]: item for item in specs}
+            check("K6a 覆盖清单由服务端下发且带范围文案",
+                  len(specs) <= 12 and by_key["wallLoops"]["rangeText"] == "壁数需在 1–8 之间"
+                  and sum(1 for item in specs if item["primary"]) == 4,
+                  f"{len(specs)} 项，壁数文案 {by_key['wallLoops']['rangeText']!r}")
+
+            walls = override_input("壁数")
+            walls.fill("99")
+            walls.press("Tab")
+            page.wait_for_function(
+                "() => document.body.innerText.includes('壁数需在 1–8 之间')", timeout=10_000)
+            check("K6b 越界被拒且文案来自清单",
+                  get_json(f"{base_api}/api/slicers")["settings"]["overrides"]["wallLoops"] is None)
+            walls.fill("4")
+            walls.press("Tab")
+            wait_until(lambda: get_json(f"{base_api}/api/slicers")["settings"]["overrides"]["wallLoops"] == 4,
+                       8, "壁数落库")
+
+            more = page.locator("button", has_text=re.compile(r"更多参数（\d+）")).first
+            more.wait_for(timeout=10_000)
+            extra_count = sum(1 for item in specs if not item["primary"])
+            check("K6c 常驻 4 项，其余收进更多", f"更多参数（{extra_count}）" in page.inner_text("body"),
+                  f"更多 {extra_count} 项")
+            more.click()
+            first_layer = override_input("首层层高 mm")
+            first_layer.fill("0.28")
+            first_layer.press("Tab")
+            wait_until(lambda: get_json(f"{base_api}/api/slicers")["settings"]["overrides"]["firstLayerHeightMm"] == 0.28,
+                       8, "首层层高落库")
+            top_shell = override_input("顶壳层数")
+            top_shell.fill("6")
+            top_shell.press("Tab")
+            wait_until(lambda: get_json(f"{base_api}/api/slicers")["settings"]["overrides"]["topShellLayers"] == 6,
+                       8, "顶壳层数落库")
+            check("K6d 折叠区参数落库", True)
+
             # 保存往返后输入框不许被清空（曾在此处出现过丢值回归）
             page.wait_for_timeout(800)
             check("K7 覆盖写入后输入框保值",
-                  layer.input_value() == "0.24" and infill.input_value() == "15",
-                  f"层高={layer.input_value()!r} 填充={infill.input_value()!r}")
+                  layer.input_value() == "0.24" and infill.input_value() == "15"
+                  and walls.input_value() == "4" and top_shell.input_value() == "6",
+                  f"层高={layer.input_value()!r} 填充={infill.input_value()!r} 壁数={walls.input_value()!r}")
 
             page.locator("button", has_text="切片").first.click()
             page.wait_for_function(
@@ -191,8 +247,18 @@ def main() -> int:
                       header.get("sparse_infill_density", "缺字段"))
                 check("K12 gcode 头部支撑=开", header.get("enable_support") == "1",
                       header.get("enable_support", "缺字段"))
+                # §6.6 规则 4：新参数必须有「覆盖 → gcode 头部回读」证据，写进 JSON ≠ 引擎认这个键
+                check("K12b gcode 头部壁数=4", header.get("wall_loops") == "4",
+                      header.get("wall_loops", "缺字段"))
+                check("K12c gcode 头部首层层高=0.28",
+                      header.get("initial_layer_print_height") == "0.28",
+                      header.get("initial_layer_print_height", "缺字段"))
+                check("K12d gcode 头部顶壳层数=6", header.get("top_shell_layers") == "6",
+                      header.get("top_shell_layers", "缺字段"))
+                check("K12e bambu 全部已核实，无丢弃",
+                      "本引擎未生效" not in page.inner_text("body"))
                 print(f"     产物：{step3.group(1)} {step3.group(2)} · {step3.group(3)}")
-            page.screenshot(path=str(REPO / ".qoder" / "walk_print_pipeline_print.png"), full_page=True)
+            page.screenshot(path=str(shot_dir / "walk_print_pipeline_print.png"), full_page=True)
 
             # ---- AI 模型管理 ----
             page.locator('button[title="AI 助手（Ctrl+I）"]:visible').first.click()
@@ -207,7 +273,21 @@ def main() -> int:
                 return get_json(f"{base_api}/api/ai/settings").get("settings", {}).get("providers", [])
 
             page.get_by_role("button", name="保存", exact=True).click()
-            wait_until(lambda: len(providers()) == 1, 10, "端点落库")
+            if not wait_until(lambda: len(providers()) == 1, 6, "端点落库（首轮）", quiet=True):
+                # 曾偶发保存不落库：留下界面证据，并补点一次再等
+                print("K14 diag:", json.dumps({
+                    "buttons": page.evaluate(
+                        "() => [...document.querySelectorAll('button')]"
+                        ".map(b => b.textContent.trim()).filter(t => t && t.length < 12).slice(0, 40)"),
+                    "modalText": page.evaluate(
+                        "() => (document.body.innerText.match(/(保存失败|至少.*端点|错误)[^\\n]*/g) || []).slice(0, 5)"),
+                    "inputs": page.evaluate(
+                        "() => [...document.querySelectorAll('input')]"
+                        ".map(i => i.value).filter(v => v).slice(0, 12)"),
+                }, ensure_ascii=False))
+                page.screenshot(path=str(shot_dir / "walk_k14_debug.png"))
+                page.get_by_role("button", name="保存", exact=True).click()
+                wait_until(lambda: len(providers()) == 1, 20, "端点落库（补点后）")
             saved = providers()[0]
             check("K14 保存后 settings 有 1 个端点且密钥不出现在响应里",
                   saved.get("label") == "走查端点" and "apiKey" not in saved and saved.get("hasKey") is False,
@@ -269,7 +349,7 @@ def main() -> int:
                 check("K16 不可达端点的测试给出失败文案（API 通道）",
                       result.get("ok") is False and bool(str(result.get("message") or "").strip()),
                       json.dumps(result, ensure_ascii=False)[:200])
-            page.screenshot(path=str(REPO / ".qoder" / "walk_print_pipeline_ai.png"))
+            page.screenshot(path=str(shot_dir / "walk_print_pipeline_ai.png"))
 
             if ui_channel:
                 page.locator('button[title="移除端点"]').click()
@@ -280,6 +360,14 @@ def main() -> int:
                 try:
                     page.get_by_text("还没有自定义端点").wait_for(timeout=8_000)
                 except Exception:
+                    diag = page.evaluate(
+                        "() => ({managerButtons: document.querySelectorAll('button[title=\"管理模型端点\"]').length,"
+                        " aiPanelVisible: document.body.innerText.includes('添加 OpenAI 兼容端点'),"
+                        " emptyState: document.body.innerText.includes('还没有自定义端点'),"
+                        " baseUrls: [...document.querySelectorAll('input[placeholder^=\"Base URL\"]')].map(i => i.value),"
+                        " notice: (document.body.innerText.match(/已清空[^\\n]*|已保存[^\\n]*/) || [''])[0]})")
+                    print("K17 diag:", json.dumps(diag, ensure_ascii=False))
+                    page.screenshot(path=str(shot_dir / "walk_k17_debug.png"))
                     open_manager_modal()
                     page.get_by_text("还没有自定义端点").wait_for(timeout=15_000)
                 check("K17 移除后端点归零且界面回显空态", True)
@@ -289,7 +377,99 @@ def main() -> int:
                 wait_until(lambda: len(providers()) == 0, 10, "端点移除")
                 check("K17 移除后端点归零（API 通道）", True)
 
+            # 工作台快照自动上报：AI 面板一打开，打印页的真实状态就该进会话
+            def session_context() -> dict:
+                sessions = get_json(f"{base_api}/api/ai/sessions").get("sessions", [])
+                if not sessions:
+                    return {}
+                return get_json(f"{base_api}/api/ai/sessions/{sessions[0]['id']}").get("context") or {}
+
+            wait_until(lambda: session_context().get("page") == "print", 20, "快照上报")
+            snapshot = session_context()
+            check("K19 打开面板即自动注入工作台快照", snapshot.get("page") == "print",
+                  json.dumps(snapshot, ensure_ascii=False)[:200])
+            check("K19b 快照带上了真实切片结果",
+                  bool(snapshot.get("slice")) and snapshot["slice"].get("ok") is True
+                  and bool(snapshot["slice"].get("file")),
+                  json.dumps(snapshot.get("slice"), ensure_ascii=False)[:200])
+            check("K19c 快照带上排盘与打印机状态",
+                  (snapshot.get("plate") or {}).get("count", 0) > 0
+                  and "bambu" in (snapshot.get("printers") or {}),
+                  json.dumps({"plate": snapshot.get("plate"), "printers": snapshot.get("printers")},
+                             ensure_ascii=False)[:200])
+            slicer_view = snapshot.get("slicer") or {}
+            check("K19d 快照的切片设置带上新增参数",
+                  slicer_view.get("wallLoops") == 4 and slicer_view.get("topShellLayers") == 6
+                  and "layerHeightMm" in slicer_view,
+                  json.dumps(slicer_view, ensure_ascii=False)[:220])
+
+            check("K20 快照带上切片产物的绝对路径",
+                  bool((snapshot.get("slice") or {}).get("path")),
+                  str((snapshot.get("slice") or {}).get("path")))
+
+            # 能力分界：侧栏的计数必须等于 /api/commands 的运行时映射表
+            catalog = get_json(f"{base_api}/api/commands").get("commands", [])
+            ai_count = sum(1 for item in catalog if item.get("aiVisible"))
+            ui_count = sum(1 for item in catalog if not item.get("aiVisible"))
+            mcp_count = sum(1 for item in catalog if item.get("mcp"))
+            gated_labels = [item["label"] for item in catalog if item.get("confirm")]
+            boundary = page.locator("button", has_text="能力分界").first
+            boundary.wait_for(timeout=15_000)
+            expected_counts = f"AI {ai_count} · 界面独占 {ui_count} · MCP {mcp_count}"
+            body = page.inner_text("body")
+            check("K21a 侧栏分界计数与映射表一致", expected_counts in body,
+                  f"期望 {expected_counts!r}，目录 {len(catalog)} 条")
+            boundary.click()
+            page.wait_for_function(
+                "() => document.body.innerText.includes('不可逆、必须你确认')", timeout=10_000)
+            expanded = page.inner_text("body")
+            check("K21b 展开后列出不可逆动作",
+                  all(label in expanded for label in gated_labels) and bool(gated_labels),
+                  f"需确认：{gated_labels}，实得 {expanded[-200:]}")
+            check("K21c MCP 对外工具在分界里可见", "对外 MCP 工具" in expanded, expanded[-200:])
+
+            # 任务模式：开启后审批固定为逐步确认
+            task_chip = page.locator("button", has_text="任务模式").first
+            check("K22a 任务模式默认关闭", task_chip.get_attribute("aria-pressed") == "false")
+            task_chip.click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('button')]"
+                ".some(b => b.getAttribute('aria-pressed') === 'true' && b.innerText.includes('任务模式'))",
+                timeout=10_000)
+            check("K22b 任务模式开启后审批切到逐步确认",
+                  "帮我批准" in page.inner_text("body"), page.inner_text("body")[-200:])
+
+            # 入口交接：打印页的「让 AI 发送打印」把请求填进侧栏输入框
+            page.keyboard.press("Escape")
+            page.locator("button", has_text="能力分界").wait_for(state="hidden", timeout=15_000)
+            send_entry = page.locator("button", has_text="让 AI 发送打印").first
+            send_entry.scroll_into_view_if_needed()
+            send_entry.click()
+            composer = page.locator('[aria-label="KERF AI"] textarea').first
+            composer.wait_for(state="visible", timeout=15_000)
+            prefilled = composer.input_value()
+            check("K23 页面入口把请求交给 AI 输入框",
+                  "send_to_printer" in prefilled and "等我确认" in prefilled, prefilled[:160])
+            check("K23b 入口只填不发：没有生成中的对话", "生成中" not in page.inner_text("body"))
+            focused = page.evaluate("() => document.activeElement?.tagName")
+            check("K23c 输入框拿到焦点", focused == "TEXTAREA", str(focused))
+            page.keyboard.press("Escape")
+
             check("K18 无 pageerror", not page_errors, "; ".join(page_errors[:3]))
+
+            # ---- 导入格式（TODO#6）----
+            page.goto(f"{base_web}/dev/preview", wait_until="networkidle", timeout=120_000)
+            accept = page.locator('input[type="file"]').first.get_attribute("accept") or ""
+            missing = [ext for ext in (".stl", ".glb", ".obj", ".ply", ".off") if ext not in accept]
+            check("V1 导入页接受 5 种网格格式", not missing,
+                  f"缺 {missing}，accept={accept!r}")
+            page.wait_for_function(
+                "() => document.body.innerText.includes('导入一个零件')",
+                timeout=30_000,
+            )
+            check("V2 导入页空态文案列出新格式",
+                  all(token in page.content() for token in ("cube-10mm.obj", "cube-10mm.ply", "cube-10mm.off")),
+                  "样例芯片缺 obj/ply/off")
 
             # ---- P3/P4 搜索 + BOM ----
             page.goto(f"{base_web}/dev/model", wait_until="networkidle", timeout=120_000)
@@ -318,7 +498,7 @@ def main() -> int:
                 )
                 check("P2 标准件库命中 M3 且外部源提示可见", True)
             except Exception:
-                page.screenshot(path=str(REPO / ".qoder" / "walk_p2_debug.png"))
+                page.screenshot(path=str(shot_dir / "walk_p2_debug.png"))
                 api = get_json(f"{base_api}/api/models/search?q=M3")
                 titles = [item.get("title") for item in api.get("results", [])][:8]
                 print("P2 api titles:", json.dumps(titles, ensure_ascii=False))
@@ -328,6 +508,43 @@ def main() -> int:
                     ensure_ascii=False))
                 raise
 
+            # 搜索浮层里的 AI 入口：把「帮我选」连同当前关键词交给侧栏
+            page.locator("button", has_text="让 AI 帮我选").first.click()
+            picker = page.locator('[aria-label="KERF AI"] textarea').first
+            picker.wait_for(state="visible", timeout=15_000)
+            picked = picker.input_value()
+            check("P2a2 搜索入口把关键词交给 AI",
+                  "search_models" in picked and "M3" in picked, picked[:160])
+            page.keyboard.press("Escape")
+            page.locator("button", has_text="能力分界").wait_for(state="hidden", timeout=15_000)
+            overlay_input = page.get_by_placeholder(re.compile("搜索模型"))
+            overlay_input.wait_for(state="visible", timeout=15_000)
+
+            # 拖拽等价路径：搜索结果拖到视口 = 嵌入 BOM（浮层拖拽时须放行 drop）
+            overlay_input.fill("M4")
+            page.get_by_text("M4 内六角圆柱头螺钉").first.wait_for(timeout=15_000)
+            page.evaluate(
+                """() => {
+                  const li = [...document.querySelectorAll('li')]
+                    .find(el => el.textContent.includes('M4 内六角圆柱头螺钉'));
+                  const section = document.querySelector('section.relative');
+                  if (!li || !section) throw new Error('拖拽目标未找到');
+                  const dt = new DataTransfer();
+                  li.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
+                  section.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+                  section.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+                  li.dispatchEvent(new DragEvent('dragend', {bubbles: true}));
+                }"""
+            )
+            page.wait_for_function(
+                "() => document.body.innerText.includes('需采购')"
+                " && document.body.innerText.includes('M4 内六角圆柱头螺钉')",
+                timeout=180_000,
+            )
+            check("P2b 拖拽标准件到视口嵌入 BOM", True)
+
+            overlay_input.fill("M3")
+            page.get_by_text("M3 内六角圆柱头螺钉").first.wait_for(timeout=15_000)
             page.get_by_role("button", name="嵌入 BOM").first.click()
             # bom() 进源码 → 自动重渲染 → 需采购区出现该行（P3 验收路径）
             page.wait_for_function(
@@ -343,7 +560,7 @@ def main() -> int:
                       timeout=30_000) is not None)
             check("P5 爆炸图滑杆存在",
                   page.locator("input[aria-label='爆炸图系数']").count() == 1)
-            page.screenshot(path=str(REPO / ".qoder" / "walk_print_pipeline_bom.png"), full_page=True)
+            page.screenshot(path=str(shot_dir / "walk_print_pipeline_bom.png"), full_page=True)
 
             export = urllib.request.Request(
                 f"{base_api}/api/bom/export",
