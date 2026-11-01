@@ -5,9 +5,10 @@ import { importObj } from "./obj";
 import { importOff } from "./off";
 import { importPly } from "./ply";
 import { importStl } from "./stl";
+import type { ImportOptions } from "./common";
 
 export { ImportError } from "./common";
-export type { ImportErrorCode, RawMesh } from "./common";
+export type { ImportErrorCode, ImportOptions, RawMesh } from "./common";
 export { SIMPLIFY_TARGET_RATIO, SIMPLIFY_THRESHOLD_TRIANGLES } from "./common";
 export { importGlb, parseGlb } from "./glb";
 export type { ParsedGlb } from "./glb";
@@ -78,7 +79,10 @@ export function detectImportFormat(fileName: string, bytes: ArrayBuffer): Import
 }
 
 /** 统一入口：拖入的文件在这里完成格式识别 → 解析 → Assembly */
-export async function parseFile(file: ImportSource): Promise<Assembly> {
+export async function parseFile(
+  file: ImportSource,
+  options: ImportOptions = {},
+): Promise<Assembly> {
   if (!file.name) {
     throw new ImportError(
       "unsupported_format",
@@ -93,15 +97,15 @@ export async function parseFile(file: ImportSource): Promise<Assembly> {
   const format = detectImportFormat(file.name, bytes);
   switch (format) {
     case "stl":
-      return importStl(bytes, file.name);
+      return importStl(bytes, file.name, options);
     case "glb":
-      return importGlb(bytes, file.name);
+      return importGlb(bytes, file.name, options);
     case "obj":
-      return importObj(bytes, file.name);
+      return importObj(bytes, file.name, options);
     case "ply":
-      return importPly(bytes, file.name);
+      return importPly(bytes, file.name, options);
     case "off":
-      return importOff(bytes, file.name);
+      return importOff(bytes, file.name, options);
   }
 }
 

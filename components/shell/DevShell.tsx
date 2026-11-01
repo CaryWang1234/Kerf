@@ -6,6 +6,7 @@ import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "
 import AiPanel from "@/components/ai/AiPanel";
 import { KerfMark } from "@/components/brand/KerfMark";
 import { IconChat, IconCube, IconImport, IconPrint } from "@/components/shell/icons";
+import PartTools from "@/components/parts/PartTools";
 import ThemeToggle from "@/components/theme/ThemeToggle";
 import { closeAiPanel, toggleAiPanel, useAiPanelOpen } from "@/lib/ai/handoff";
 import { getHealth } from "@/lib/sidecar/client";
@@ -122,7 +123,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
           title="KERF"
           className="mb-5 flex h-10 w-10 items-center justify-center rounded-kerf-md bg-kerf-fg text-kerf-bg transition hover:opacity-85"
         >
-          <KerfMark className="h-[30px] w-[30px]" />
+          <KerfMark className="h-[30px] w-[30px]" tone="accent" />
         </Link>
         <nav className="flex w-full flex-col items-center gap-1">
           {NAV.map((item) => {
@@ -187,6 +188,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
             </span>
           </div>
           <div className="kerf-no-scrollbar ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5 overflow-x-auto">
+            <PartTools />
             {actions}
           </div>
         </header>

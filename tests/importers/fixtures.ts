@@ -316,3 +316,62 @@ export function gridMesh(segments = 10): RawMesh {
   }
   return { positions, indices };
 }
+
+/**
+ * 把 gridMesh 展开成非索引三角形写成二进制 STL，用于「真的走过阈值」的导入路径。
+ * 面数 = segments² × 2；510 段 → 520,200 面，刚好越过 SIMPLIFY_THRESHOLD_TRIANGLES。
+ */
+export function gridBinaryStl(segments: number): ArrayBuffer {
+  const { positions, indices } = gridMesh(segments);
+  const triangleCount = indices.length / 3;
+  const buffer = new ArrayBuffer(84 + triangleCount * 50);
+  const view = new DataView(buffer);
+  new Uint8Array(buffer, 0, 80).set(new TextEncoder().encode("kerf big STL fixture").slice(0, 80));
+  view.setUint32(80, triangleCount, true);
+
+  let offset = 84;
+  for (let i = 0; i < indices.length; i += 3) {
+    view.setFloat32(offset, 0, true);
+    view.setFloat32(offset + 4, 0, true);
+    view.setFloat32(offset + 8, 1, true);
+    offset += 12;
+    for (const vertex of [indices[i], indices[i + 1], indices[i + 2]]) {
+      view.setFloat32(offset, positions[vertex * 3], true);
+      view.setFloat32(offset + 4, positions[vertex * 3 + 1], true);
+      view.setFloat32(offset + 8, positions[vertex * 3 + 2], true);
+      offset += 12;
+    }
+    view.setUint16(offset, 0, true);
+    offset += 2;
+  }
+  return buffer;
+}
+
+/** 10mm 立方体的 8 个角点与 12 个三角形（外法线朝外） */
+const CUBE_CORNERS: [number, number, number][] = [
+  [0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0],
+  [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10],
+];
+const CUBE_INDEXED_TRIANGLES: [number, number, number][] = [
+  [0, 2, 1], [0, 3, 2],
+  [4, 5, 6], [4, 6, 7],
+  [0, 1, 5], [0, 5, 4],
+  [3, 7, 6], [3, 6, 2],
+  [0, 4, 7], [0, 7, 3],
+  [1, 2, 6], [1, 6, 5],
+];
+
+/**
+ * 同一个立方体重叠 repeats 份：面数越过阈值但一个面都减不掉。
+ * 完全重合的副本在 meshopt 的 2% 误差内无解，用它验证「减不动不许谎报」。
+ */
+export function coincidentCubeMesh(repeats: number): RawMesh {
+  const positions = Float32Array.from(CUBE_CORNERS.flat());
+  const block: number[] = [];
+  for (const triangle of CUBE_INDEXED_TRIANGLES) block.push(...triangle);
+  const indices = new Uint32Array(block.length * repeats);
+  for (let repeat = 0; repeat < repeats; repeat++) {
+    indices.set(block, repeat * block.length);
+  }
+  return { positions, indices };
+}

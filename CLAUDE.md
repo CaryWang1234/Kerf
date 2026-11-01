@@ -92,6 +92,9 @@ interface Instance {
 
 **IR 的四个硬约束：**
 1. 单位永远 mm，不做运行时单位转换。
+   例外要说清：用户显式发起的缩放/垫底（`scaleAssemblyPart`、`seatPartOnBed`）是**几何编辑**，
+   顶点直接烘焙，单位仍是 mm；它不是被禁止的"运行时单位换算"（那条禁的是代码猜单位、给
+   `instance.transform` 挂个缩放却不改 `boundsMm`/`volumeCm3`，让下游读到假尺寸）。
 2. 坐标系永远 Z-up，热床原点在左前角。
 3. 任何输入（STL/GLB/3MF/AI 生成/OpenSCAD）必须先转 `Assembly` 才能进入下游。
 4. 新增字段必须更新 Zod schema + 迁移脚本，且经人类确认。

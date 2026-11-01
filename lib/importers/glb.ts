@@ -1,11 +1,12 @@
 import type { Assembly } from "../ir/types";
 import {
   ImportError,
-  SIMPLIFY_THRESHOLD_TRIANGLES,
   buildAssemblyFromMesh,
   countTriangles,
+  markSimplified,
   maybeSimplifyMesh,
   weldMesh,
+  type ImportOptions,
   type RawMesh,
 } from "./common";
 
@@ -362,16 +363,15 @@ export function parseGlb(bytes: ArrayBuffer): ParsedGlb {
   }
 }
 
-export async function importGlb(bytes: ArrayBuffer, fileName: string): Promise<Assembly> {
+export async function importGlb(
+  bytes: ArrayBuffer,
+  fileName: string,
+  options: ImportOptions = {},
+): Promise<Assembly> {
   const parsed = parseGlb(bytes);
-  const prepared = await maybeSimplifyMesh(parsed.mesh);
-  if (prepared.simplified) {
-    console.warn(
-      `[kerf:glb] ${fileName} 三角形超过 ${SIMPLIFY_THRESHOLD_TRIANGLES}，` +
-        `已减面：${prepared.originalTriangleCount} → ${countTriangles(prepared.mesh)}`,
-    );
-  }
-  return buildAssemblyFromMesh({ fileName, format: "glb", mesh: prepared.mesh });
+  const prepared = await maybeSimplifyMesh(parsed.mesh, options);
+  const assembly = buildAssemblyFromMesh({ fileName, format: "glb", mesh: prepared.mesh });
+  return prepared.simplified ? markSimplified(assembly, prepared) : assembly;
 }
 
 /* ------------------------------------------------------------------ */

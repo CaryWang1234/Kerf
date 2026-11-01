@@ -1,11 +1,12 @@
 import type { Assembly } from "../ir/types";
 import {
   ImportError,
-  SIMPLIFY_THRESHOLD_TRIANGLES,
   buildAssemblyFromMesh,
   countTriangles,
+  markSimplified,
   maybeSimplifyMesh,
   weldMesh,
+  type ImportOptions,
   type RawMesh,
 } from "./common";
 
@@ -33,16 +34,15 @@ export function parseStl(bytes: ArrayBuffer): ParsedStl {
   return { mesh, encoding, triangleCount: countTriangles(mesh) };
 }
 
-export async function importStl(bytes: ArrayBuffer, fileName: string): Promise<Assembly> {
+export async function importStl(
+  bytes: ArrayBuffer,
+  fileName: string,
+  options: ImportOptions = {},
+): Promise<Assembly> {
   const parsed = parseStl(bytes);
-  const prepared = await maybeSimplifyMesh(parsed.mesh);
-  if (prepared.simplified) {
-    console.warn(
-      `[kerf:stl] ${fileName} 三角形超过 ${SIMPLIFY_THRESHOLD_TRIANGLES}，` +
-        `已减面：${prepared.originalTriangleCount} → ${countTriangles(prepared.mesh)}`,
-    );
-  }
-  return buildAssemblyFromMesh({ fileName, format: "stl", mesh: prepared.mesh });
+  const prepared = await maybeSimplifyMesh(parsed.mesh, options);
+  const assembly = buildAssemblyFromMesh({ fileName, format: "stl", mesh: prepared.mesh });
+  return prepared.simplified ? markSimplified(assembly, prepared) : assembly;
 }
 
 /**

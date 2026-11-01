@@ -6,12 +6,24 @@ import AskAiButton from "@/components/ai/AskAiButton";
 import ModelSearch from "@/components/search/ModelSearch";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IconImport } from "@/components/shell/icons";
-import { ACCEPTED_EXTENSIONS, ImportError, parseFile } from "@/lib/importers";
-import { appendAssemblyPart } from "@/lib/importers/common";
-import type { Assembly } from "@/lib/ir/types";
+import {
+  ACCEPTED_EXTENSIONS,
+  ImportError,
+  SIMPLIFY_TARGET_RATIO,
+  SIMPLIFY_THRESHOLD_TRIANGLES,
+  parseFile,
+} from "@/lib/importers";
+import { appendAssemblyPart, partBottomZMm, seatPartOnBed } from "@/lib/importers/common";
+import type { Assembly, Part } from "@/lib/ir/types";
 import { fetchModel } from "@/lib/sidecar/client";
 import type { SearchModelResult } from "@/lib/sidecar/types";
-import { setWorkbenchAssembly, setWorkbenchScad, useWorkbenchUi } from "@/lib/workbench";
+import {
+  getWorkbench,
+  setWorkbenchAssembly,
+  setWorkbenchScad,
+  useWorkbench,
+  useWorkbenchUi,
+} from "@/lib/workbench";
 
 const SEARCH_MIME = "application/x-kerf-search";
 
@@ -24,13 +36,51 @@ const AssemblyViewer = dynamic(() => import("@/components/viewport/AssemblyViewe
   ),
 });
 
+/** lineage[0] 形如 "stl:讲解石.stl"，去掉前缀就是当初拖进来的文件名 */
+function fileNameOf(part: { name: string; provenance: { lineage: string[] } } | null): string | null {
+  if (!part) return null;
+  const lineage = part.provenance.lineage[0] ?? "";
+  const colon = lineage.indexOf(":");
+  return (colon >= 0 ? lineage.slice(colon + 1) : lineage) || part.name;
+}
+
+function lastLineageValue(part: Part, tag: string): string | null {
+  for (let index = part.provenance.lineage.length - 1; index >= 0; index--) {
+    const entry = part.provenance.lineage[index];
+    if (entry.startsWith(`${tag}:`)) return entry.slice(tag.length + 1);
+  }
+  return null;
+}
+
+/** 导入器/工具留在 lineage 里的事实，界面直接引用同一份，不另开状态 */
+function describeProcessedPart(part: Part | null): string | null {
+  if (!part) return null;
+  const bits: string[] = [];
+  const simplify = lastLineageValue(part, "simplify");
+  if (simplify) {
+    const [from, to] = simplify.split(":").map(Number);
+    if (Number.isFinite(from) && Number.isFinite(to)) {
+      bits.push(`自动减面 ${from.toLocaleString("zh-CN")} → ${to.toLocaleString("zh-CN")} 面`);
+    }
+  }
+  const seat = lastLineageValue(part, "seat");
+  if (seat) {
+    const mm = Number(seat);
+    if (Number.isFinite(mm)) bits.push(`垫底 ${mm > 0 ? "+" : ""}${mm.toFixed(2)} mm`);
+  }
+  return bits.length ? bits.join(" · ") : null;
+}
+
 export default function PreviewPage() {
-  const [assembly, setAssembly] = useState<Assembly | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
+  // 当前零件是三个页面共享的状态：这里只读 store，不再自己留一份副本，
+  // 否则切页重挂载就会显示成空的，看起来像导入的东西丢了。
+  const assembly = useWorkbench().assembly;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [seatOnImport, setSeatOnImport] = useState(true);
+  const [simplifyOnImport, setSimplifyOnImport] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useWorkbenchUi({
@@ -39,65 +89,70 @@ export default function PreviewPage() {
     renderError: error,
   });
 
-  const loadFile = useCallback(async (file: File) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await parseFile(file);
-      console.log("[kerf] imported assembly", next);
-      setAssembly(next);
-      setFileName(file.name);
-      setWorkbenchAssembly(next, "import");
-      setWorkbenchScad(null);
-    } catch (cause) {
-      setAssembly(null);
-      setFileName(null);
-      setWorkbenchAssembly(null);
-      if (cause instanceof ImportError) {
-        setError(`${cause.message}${cause.hint ? `（${cause.hint}）` : ""}`);
-      } else {
-        setError(cause instanceof Error ? cause.message : "导入失败");
-      }
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  /** 只在单件导入时垫底（新导入的文件永远是一个 Part） */
+  const seatIfChosen = useCallback(
+    (next: Assembly) =>
+      seatOnImport ? seatPartOnBed(next, next.parts[next.parts.length - 1].id) : next,
+    [seatOnImport],
+  );
 
-  const importSearchModel = useCallback(async (result: SearchModelResult) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const payload = await fetchModel({ source: result.source, id: result.id });
-      if (!payload.ok || !payload.dataBase64 || !payload.filename) {
-        setError(payload.error ?? "模型下载失败");
-        return;
-      }
-      const bytes = Uint8Array.from(atob(payload.dataBase64), (char) => char.charCodeAt(0));
-      const file = new File([bytes], payload.filename, { type: "model/gltf-binary" });
-      const parsed = await parseFile(file);
-      setAssembly((previous) => {
-        if (!previous) {
-          setWorkbenchAssembly(parsed, "import");
-          return parsed;
+  const loadFile = useCallback(
+    async (file: File) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const parsed = await parseFile(file, { simplify: simplifyOnImport });
+        const next = seatIfChosen(parsed);
+        console.log("[kerf] imported assembly", next);
+        setWorkbenchAssembly(next, "import");
+        setWorkbenchScad(null);
+      } catch (cause) {
+        setWorkbenchAssembly(null);
+        if (cause instanceof ImportError) {
+          setError(`${cause.message}${cause.hint ? `（${cause.hint}）` : ""}`);
+        } else {
+          setError(cause instanceof Error ? cause.message : "导入失败");
         }
-        const merged = appendAssemblyPart(previous, {
-          fileName: payload.filename ?? result.title,
-          format: "glb",
-          mesh: {
-            positions: parsed.parts[0].canonicalMesh.positions,
-            indices: parsed.parts[0].canonicalMesh.indices,
-          },
-        });
-        setWorkbenchAssembly(merged, "import");
-        return merged;
-      });
-      setFileName((previous) => previous ?? payload.filename ?? result.title);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "模型导入失败");
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [seatIfChosen, simplifyOnImport],
+  );
+
+  const importSearchModel = useCallback(
+    async (result: SearchModelResult) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const payload = await fetchModel({ source: result.source, id: result.id });
+        if (!payload.ok || !payload.dataBase64 || !payload.filename) {
+          setError(payload.error ?? "模型下载失败");
+          return;
+        }
+        const bytes = Uint8Array.from(atob(payload.dataBase64), (char) => char.charCodeAt(0));
+        const file = new File([bytes], payload.filename, { type: "model/gltf-binary" });
+        const parsed = await parseFile(file, { simplify: simplifyOnImport });
+        const previous = getWorkbench().assembly;
+        const next = previous
+          ? appendAssemblyPart(previous, {
+              fileName: payload.filename ?? result.title,
+              format: "glb",
+              mesh: {
+                positions: parsed.parts[0].canonicalMesh.positions,
+                indices: parsed.parts[0].canonicalMesh.indices,
+              },
+            })
+          : parsed;
+        setWorkbenchAssembly(seatIfChosen(next), "import");
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "模型导入失败");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [seatIfChosen, simplifyOnImport],
+  );
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
@@ -126,6 +181,8 @@ export default function PreviewPage() {
   }, []);
 
   const part = assembly?.parts[0] ?? null;
+  const fileName = fileNameOf(part);
+  const processed = describeProcessedPart(part);
   const sizeMm = part
     ? ([
         part.canonicalMesh.boundsMm.maxMm[0] - part.canonicalMesh.boundsMm.minMm[0],
@@ -146,6 +203,7 @@ export default function PreviewPage() {
         ? `${sizeMm[0].toFixed(1)} × ${sizeMm[1].toFixed(1)} × ${sizeMm[2].toFixed(1)} MM`
         : "—",
     },
+    { label: "BOTTOM", value: part ? `${partBottomZMm(part).toFixed(1)} MM` : "—" },
     { label: "BED", value: "220 × 220 MM" },
   ];
 
@@ -279,6 +337,34 @@ export default function PreviewPage() {
                 />
               </div>
             </div>
+          ) : null}
+        </div>
+
+        <div className="mt-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 rounded-kerf-lg border border-kerf-line bg-kerf-card px-3.5 py-2.5">
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-kerf-muted">
+            <input
+              type="checkbox"
+              checked={seatOnImport}
+              onChange={(event) => setSeatOnImport(event.target.checked)}
+              className="h-3 w-3 shrink-0 accent-kerf-accent"
+            />
+            导入时垫底到 Z=0
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-kerf-muted">
+            <input
+              type="checkbox"
+              checked={simplifyOnImport}
+              onChange={(event) => setSimplifyOnImport(event.target.checked)}
+              className="h-3 w-3 shrink-0 accent-kerf-accent"
+            />
+            超过 {SIMPLIFY_THRESHOLD_TRIANGLES.toLocaleString("zh-CN")} 面自动减面到{" "}
+            {Math.round(SIMPLIFY_TARGET_RATIO * 100)}%
+          </label>
+          <span className="kerf-mono ml-auto text-[10px] text-kerf-faint">开关只影响之后的导入</span>
+          {processed ? (
+            <p className="kerf-mono w-full border-t border-kerf-line/70 pt-2 text-[10px] text-kerf-muted">
+              处理记录 · {processed}
+            </p>
           ) : null}
         </div>
 

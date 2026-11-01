@@ -43,6 +43,14 @@ describe("maybeSimplifyMesh", () => {
     expect(result.originalTriangleCount).toBe(200);
   });
 
+  it("simplify:false 时即使超阈值也原样返回", async () => {
+    const mesh = gridMesh(10);
+    const result = await maybeSimplifyMesh(mesh, { simplify: false, thresholdTriangles: 10 });
+    expect(result.simplified).toBe(false);
+    expect(result.mesh).toBe(mesh);
+    expect(result.originalTriangleCount).toBe(200);
+  });
+
   it("超过阈值时减面且索引仍然有效", async () => {
     const mesh = gridMesh(10);
     const result = await maybeSimplifyMesh(mesh, { thresholdTriangles: 10 });

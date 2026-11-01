@@ -204,18 +204,47 @@ export interface MaybeSimplifyResult {
   originalTriangleCount: number;
 }
 
+export interface ImportOptions {
+  /** 默认开启；关掉后即使超过阈值也保留原始网格（体积/面数/切片精度都按原网格走） */
+  simplify?: boolean;
+}
+
 export async function maybeSimplifyMesh(
   mesh: RawMesh,
-  options: { thresholdTriangles?: number; ratio?: number } = {},
+  options: ImportOptions & { thresholdTriangles?: number; ratio?: number } = {},
 ): Promise<MaybeSimplifyResult> {
   const threshold = options.thresholdTriangles ?? SIMPLIFY_THRESHOLD_TRIANGLES;
   const ratio = options.ratio ?? SIMPLIFY_TARGET_RATIO;
   const originalTriangleCount = countTriangles(mesh);
-  if (originalTriangleCount <= threshold) {
+  if (options.simplify === false || originalTriangleCount <= threshold) {
     return { mesh, simplified: false, originalTriangleCount };
   }
   const simplifiedMesh = await simplifyMesh(mesh, ratio);
+  const finalTriangleCount = countTriangles(simplifiedMesh);
+  if (finalTriangleCount >= originalTriangleCount) {
+    // meshopt 在 2% 误差内做不到 20%（重合面、退化网格）时原样返回。
+    // DECISION: 不能报 simplified:true —— 那会让界面写出「自动减面 520,200 → 520,200」
+    // 这种假账，用户以为几何被处理过，实际一个面都没少。
+    return { mesh, simplified: false, originalTriangleCount };
+  }
   return { mesh: simplifiedMesh, simplified: true, originalTriangleCount };
+}
+
+/**
+ * 把「被减面」这件事记进 lineage。
+ * DECISION: 之前只 console.warn，用户在界面上看到的面数已经是减面后的，
+ * 完全不知道自己丢了 80% 的几何。记进 IR 后界面和 AI 快照都能引用同一份事实。
+ */
+export function markSimplified(assembly: Assembly, result: MaybeSimplifyResult): Assembly {
+  const tag = `simplify:${result.originalTriangleCount}:${countTriangles(result.mesh)}`;
+  const next: Assembly = {
+    ...assembly,
+    parts: assembly.parts.map((part) => ({
+      ...part,
+      provenance: { ...part.provenance, lineage: [...part.provenance.lineage, tag] },
+    })),
+  };
+  return AssemblySchema.parse(next);
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,6 +347,113 @@ export function appendAssemblyPart(
       ...assembly.instances,
       { id: crypto.randomUUID(), partId: part.id, transform: IDENTITY_MAT4, qty: 1 },
     ],
+  };
+  return AssemblySchema.parse(next);
+}
+
+/**
+ * 按系数缩放一个零件，结果烘进顶点而不是写 instance.transform。
+ *
+ * DECISION: boundsMm 与 volumeCm3 都是按原始顶点算的（见 buildPart），走
+ * instance.transform 会让尺寸标签和 BOM 体积说谎，而切片与可打印性检查吃的
+ * 正是烘焙后的几何。缩放是用户明示的几何编辑，不是 CLAUDE.md §4 禁止的
+ * 「运行时单位自动转换」。
+ *
+ * 以世界原点为锚：以原点为中心的件缩放后仍在中心，偏心件会同时被推开。
+ */
+export function scaleAssemblyPart(
+  assembly: Assembly,
+  partId: string,
+  factor: number,
+): Assembly {
+  if (!Number.isFinite(factor) || factor <= 0) {
+    throw new Error(`缩放系数必须是正的有限数：${factor}`);
+  }
+  const target = assembly.parts.find((part) => part.id === partId);
+  if (!target) {
+    throw new Error(`装配里没有这个零件：${partId}`);
+  }
+  const positions = Float32Array.from(target.canonicalMesh.positions, (value) => value * factor);
+  const mesh: RawMesh = { positions, indices: target.canonicalMesh.indices };
+  const next: Assembly = {
+    ...assembly,
+    parts: assembly.parts.map((part) =>
+      part.id === partId
+        ? {
+            ...part,
+            canonicalMesh: {
+              ...part.canonicalMesh,
+              positions,
+              boundsMm: computeBoundsMm(mesh),
+            },
+            volumeCm3: computeVolumeCm3(mesh),
+            provenance: {
+              ...part.provenance,
+              lineage: [...part.provenance.lineage, `scale:${+factor.toFixed(6)}`],
+            },
+          }
+        : part,
+    ),
+  };
+  return AssemblySchema.parse(next);
+}
+
+/** 零件三个轴向的尺寸（mm），由 boundsMm 派生 */
+export function partSizeMm(part: Part): [number, number, number] {
+  const { minMm, maxMm } = part.canonicalMesh.boundsMm;
+  return [maxMm[0] - minMm[0], maxMm[1] - minMm[1], maxMm[2] - minMm[2]];
+}
+
+/** 零件最低点相对热床面的高度（mm）：负数=沉到床下，正数=悬空 */
+export function partBottomZMm(part: Part): number {
+  return part.canonicalMesh.boundsMm.minMm[2];
+}
+
+/**
+ * 把零件沿 Z 移到热床面上（minZ = 0），平移烘进顶点。
+ *
+ * DECISION: 和 scaleAssemblyPart 同一个理由——instance.transform 会让 boundsMm
+ * 说谎，而床面判定、AI 快照读的都是烘焙后的几何（CLAUDE.md §4：热床原点在左前角）。
+ * 扫描件/雕刻件常带任意 Z 偏移甚至整件沉到床下，不垫底第一层就贴不上床。
+ *
+ * 已经在床上（|dz| < 1e-6）时原样返回：不重排顶点、也不留 lineage 痕迹。
+ */
+export function seatPartOnBed(assembly: Assembly, partId: string): Assembly {
+  const target = assembly.parts.find((part) => part.id === partId);
+  if (!target) {
+    throw new Error(`装配里没有这个零件：${partId}`);
+  }
+  const dz = -partBottomZMm(target);
+  if (!Number.isFinite(dz)) {
+    throw new Error(`零件底部 Z 不是有限数：${partId}`);
+  }
+  if (Math.abs(dz) < 1e-6) return assembly;
+
+  const source = target.canonicalMesh.positions;
+  const positions = Float32Array.from(source);
+  for (let offset = 2; offset < positions.length; offset += 3) {
+    positions[offset] = normalizeZero(positions[offset] + dz);
+  }
+  const mesh: RawMesh = { positions, indices: target.canonicalMesh.indices };
+  const next: Assembly = {
+    ...assembly,
+    parts: assembly.parts.map((part) =>
+      part.id === partId
+        ? {
+            ...part,
+            canonicalMesh: {
+              ...part.canonicalMesh,
+              positions,
+              boundsMm: computeBoundsMm(mesh),
+            },
+            volumeCm3: computeVolumeCm3(mesh),
+            provenance: {
+              ...part.provenance,
+              lineage: [...part.provenance.lineage, `seat:${+dz.toFixed(6)}`],
+            },
+          }
+        : part,
+    ),
   };
   return AssemblySchema.parse(next);
 }

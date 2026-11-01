@@ -11,7 +11,7 @@ import { IconSearch, IconTerminal } from "@/components/shell/icons";
 import { buildAssemblyFromMesh, IDENTITY_MAT4 } from "@/lib/importers/common";
 import { parseFile } from "@/lib/importers";
 import { bomSnippetForFastener, printableRowNumbers } from "@/lib/bom/rows";
-import type { Assembly, Instance, Part } from "@/lib/ir/types";
+import type { Instance, Part } from "@/lib/ir/types";
 import { extractScadParams, paramValues, rewriteScadParam } from "@/lib/kernels/scad-params";
 import type { ParamDef } from "@/lib/kernels/types";
 import {
@@ -29,9 +29,11 @@ import type {
   SidecarReport,
 } from "@/lib/sidecar/types";
 import {
+  getWorkbench,
   setWorkbenchAssembly,
   setWorkbenchBom,
   setWorkbenchScad,
+  useWorkbench,
   useWorkbenchUi,
 } from "@/lib/workbench";
 
@@ -59,7 +61,8 @@ export default function ModelPage() {
   const [params, setParams] = useState<ParamDef[]>([]);
   const [values, setValues] = useState<Record<string, number>>({});
   const [modelName, setModelName] = useState("phone-holder.scad");
-  const [assembly, setAssembly] = useState<Assembly | null>(null);
+  // 当前零件归 store 所有：建模页不再自己存一份，缩放等跨页操作才会立刻反映到视口
+  const assembly = useWorkbench().assembly;
   const [report, setReport] = useState<SidecarReport | null>(null);
   const [health, setHealth] = useState<SidecarHealth | null>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
@@ -114,7 +117,6 @@ export default function ModelPage() {
               instances: [...nextAssembly.instances, ...extras.instances],
             }
           : nextAssembly;
-        setAssembly(mergedAssembly);
         setWorkbenchAssembly(mergedAssembly, "model");
         setWorkbenchScad({ modelName: nextName, source: nextSource, values: nextValues });
         setReport(result.report);
@@ -145,13 +147,26 @@ export default function ModelPage() {
       setHealth(serviceHealth);
       if (!model.ok) throw new Error("sidecar 没有返回示例模型");
 
-      setModelName(model.name);
-      setSource(model.source);
-      const definitions = extractScadParams(model.source);
-      const initialValues = paramValues(definitions);
+      // 渲染才是「认领当前零件」的动作，挂载不是。store 里已经有零件时只把源码
+      // 装进编辑器、不自动渲染，否则从导入页切过来会被示例模型冲掉。
+      const store = getWorkbench();
+      const nextSource = store.scad?.source ?? model.source;
+      const nextName = store.scad?.modelName ?? model.name;
+      const definitions = extractScadParams(nextSource);
+      const initialValues = store.scad?.values ?? paramValues(definitions);
+      setModelName(nextName);
+      setSource(nextSource);
       setParams(definitions);
       setValues(initialValues);
-      await doRender(model.source, initialValues, model.name);
+
+      if (store.assembly) {
+        setPhase("ready");
+        if (store.origin === "import") {
+          setNotice("当前零件来自导入。点渲染会用 SCAD 结果替换它。");
+        }
+        return;
+      }
+      await doRender(nextSource, initialValues, nextName);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "无法加载示例模型";
       const hint = cause instanceof SidecarError ? cause.hint : "";
