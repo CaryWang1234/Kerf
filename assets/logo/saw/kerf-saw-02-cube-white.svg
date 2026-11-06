@@ -2,8 +2,8 @@
 <defs>
   <mask id="kerf" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
     <rect width="256" height="256" fill="#fff"/>
-    <path d="M -131.37 -133.09 L 101.15 -249.35 L 254.10 56.55 L 21.58 172.81 Z" fill="#000"/>
-    <path d="M 112.00 150.00 L 112.00 234.00" fill="none" stroke="#000" stroke-width="7"/>
+    <path d="M -135.84 -130.85 L 105.62 -251.58 L 260.81 58.78 L 19.34 179.52 Z" fill="#000"/>
+    <path d="M 112.00 150.00 L 112.00 234.00" fill="none" stroke="#000" stroke-width="12"/>
   </mask>
 </defs>
   <circle cx="166.00" cy="80.00" r="34.00" fill="#FFFFFF"/>

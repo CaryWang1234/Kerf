@@ -1,7 +1,7 @@
 """Kerf saw-mark generator. Parametric geometry on the 256 grid.
 
 House rules (from assets/logo): 256 viewBox, flat ink, the kerf is
-transparent negative space, one accent, no gradients. 1 kerf = 7/256.
+transparent negative space, one accent, no gradients. 1 kerf = 12/256.
 """
 import math
 import os
@@ -12,8 +12,8 @@ os.makedirs(OUT, exist_ok=True)
 INK = "#000000"
 ACCENT = "#F2C14E"          # = --kerf-warn, the one accent
 HOLE = "#000"               # mask cut-outs (3-digit: never re-coloured)
-KERF = 7                    # clearance the saw leaves around itself
-SEAM = 7                    # 1 kerf = 7/256, same weight as the cube seams
+KERF = 12                   # clearance the saw leaves around itself
+SEAM = 12                   # 1 kerf = 12/256, same weight as the cube seams
 
 
 # ------------------------------------------------------------------ vectors

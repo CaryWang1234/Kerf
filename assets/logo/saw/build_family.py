@@ -87,8 +87,8 @@ def mark_svg(m, ink, sun_fill) -> str:
                      '  <mask id="kerf" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">\n'
                      '    <rect width="256" height="256" fill="#fff"/>\n'
                      '    <path fill="#000" d="%s"/>\n'
-                     '    <path fill="none" stroke="#000" stroke-width="7" d="%s"/>\n'
-                     "  </mask>\n</defs>" % (m["hole"], m["seam"]))
+                     '    <path fill="none" stroke="#000" stroke-width="%s" d="%s"/>\n'
+                     "  </mask>\n</defs>" % (m["hole"], gen.SEAM, m["seam"]))
     parts.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="%s"/>'
                  % (m["sun"][0], m["sun"][1], m["sun"][2], sun_fill))
     mask = ' mask="url(#kerf)"' if m["hole"] else ""
@@ -228,6 +228,11 @@ def verify_component() -> None:
     assert sun, "KerfMark.tsx lost its sun circle"
     if tuple(float(v) for v in sun.groups()) != (CUBE["sun"][0], CUBE["sun"][1], CUBE["sun"][2]):
         bad.append("SUN")
+    # stroke width is not part of the path data, so compare it by hand -- a
+    # seam left at the old weight is exactly the silent drift this guards.
+    stroke = re.search(r'strokeWidth="([\d.]+)"', tsx)
+    if not stroke or float(stroke.group(1)) != gen.SEAM:
+        bad.append("SEAM width")
     if bad:
         raise SystemExit("KerfMark.tsx no longer matches the built family: " + ", ".join(bad))
     print("guard ok  KerfMark.tsx matches the built geometry")

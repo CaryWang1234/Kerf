@@ -132,11 +132,12 @@ def main() -> int:
                     return shot.getpixel((ox, oy))
 
                 tile = probe(60.0, 60.0)     # 标的外侧 = 栏底（反色块）
-                body = probe(100.0, 140.0)   # 缝下方 = 标的墨色
-                kerf = probe(100.0, 109.0)   # 缝的中心线 = 必须被遮罩挖穿
+                body = probe(90.0, 180.0)    # 切口下方的实体面（离切口 36 个单位，避开抗锯齿）
+                kerf = probe(100.0, 109.0)   # 切口上方 = 必须被遮罩挖穿
+                seam = probe(112.0, 200.0)   # 正面立缝 = 同样必须被遮罩挖穿
                 check(f"[{theme}] 遮罩真的挖穿了锯缝",
-                      kerf == tile and body != tile,
-                      f"tile={tile} kerf={kerf} body={body}")
+                      kerf == tile and seam == tile and body != tile,
+                      f"tile={tile} kerf={kerf} seam={seam} body={body}")
                 check(f"[{theme}] 墨色随主题反色",
                       (body == (0, 0, 0)) if theme == "dark" else (body != (0, 0, 0)),
                       f"body={body}")
