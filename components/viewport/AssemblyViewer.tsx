@@ -1,6 +1,6 @@
 "use client";
 
-import { Html, OrbitControls } from "@react-three/drei";
+import { OrbitControls } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
@@ -114,8 +114,7 @@ export default function AssemblyViewer({
         const rowNo = bomNumbers?.[part.id];
         return (
           <PartMesh
-            // 稳定 key：重建装配时就地复用 PartMesh，避免 drei Html 反复卸载
-            // （Html 的二级 root 清理在 React 19 下会抛 removeChild）
+            // 稳定 key：重建装配时就地复用 PartMesh，避免反复重建几何与贴图
             key={`${part.name}#${index}`}
             part={part}
             color={color}
@@ -201,19 +200,59 @@ function PartMesh({
         </mesh>
       </group>
       {badge ? (
-        <Html position={[bounds.maxMm[0] - 4, bounds.minMm[1] + 4, badgeZ]} center={false} zIndexRange={[10, 0]}>
-          <span
-            className="kerf-mono flex h-5 min-w-5 items-center justify-center rounded-full border px-1 text-[10px] font-medium leading-none"
-            style={{
-              background: badge.dark ? "#ffffff" : "#111111",
-              color: badge.dark ? "#111111" : "#ffffff",
-              borderColor: badge.dark ? "#ffffff" : "#111111",
-            }}
-          >
-            {badge.no}
-          </span>
-        </Html>
+        <PartBadge
+          no={badge.no}
+          dark={badge.dark}
+          position={[bounds.maxMm[0] - 4, bounds.minMm[1] + 4, badgeZ]}
+        />
       ) : null}
     </group>
+  );
+}
+
+/** 屏幕尺寸恒定的序号标；用贴图而不是 drei Html，避免二级 React root 在卸载时炸 removeChild */
+const BADGE_SCALE = 0.024;
+
+function PartBadge({ no, dark, position }: { no: number; dark: boolean; position: Vec3 }) {
+  const texture = useMemo(() => {
+    const size = 128;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const bg = dark ? "#ffffff" : "#111111";
+      const fg = dark ? "#111111" : "#ffffff";
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = fg;
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.font = "600 62px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(no), size / 2, size / 2 + 2);
+    }
+    const next = new THREE.CanvasTexture(canvas);
+    next.colorSpace = THREE.SRGBColorSpace;
+    next.anisotropy = 4;
+    return next;
+  }, [dark, no]);
+
+  useEffect(() => () => texture.dispose(), [texture]);
+
+  return (
+    <sprite position={position} scale={BADGE_SCALE} renderOrder={10}>
+      <spriteMaterial
+        map={texture}
+        sizeAttenuation={false}
+        depthTest={false}
+        depthWrite={false}
+        transparent
+      />
+    </sprite>
   );
 }

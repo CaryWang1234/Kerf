@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import bus
+import projects
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -103,6 +104,10 @@ class BomExportRequest(BaseModel):
     title: str = "BOM"
 
 
+class ProjectSaveRequest(BaseModel):
+    project: dict
+
+
 @app.get("/api/health")
 def health() -> dict:
     executable = find_openscad()
@@ -117,6 +122,47 @@ def health() -> dict:
             "version": openscad_version(executable),
         },
     }
+
+
+@app.get("/api/projects")
+def projects_list() -> dict:
+    return {"ok": True, "projects": projects.list_projects()}
+
+
+@app.get("/api/projects/last")
+def projects_last() -> dict:
+    return {"ok": True, "project": projects.last_project()}
+
+
+@app.get("/api/projects/{project_id}")
+def projects_get(project_id: str) -> dict:
+    try:
+        record = projects.load_project(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return {"ok": True, "project": record}
+
+
+@app.post("/api/projects")
+def projects_save(request: ProjectSaveRequest) -> dict:
+    try:
+        entry = projects.save_project(request.project)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "project": entry}
+
+
+@app.delete("/api/projects/{project_id}")
+def projects_delete(project_id: str) -> dict:
+    try:
+        deleted = projects.delete_project(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return {"ok": True}
 
 
 @app.get("/api/model/default")

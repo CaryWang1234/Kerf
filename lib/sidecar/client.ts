@@ -1,3 +1,4 @@
+import type { ProjectEntry, ProjectRecord } from "@/lib/project/codec";
 import type {
   DefaultModel,
   FetchModelResult,
@@ -141,8 +142,67 @@ export function saveHistory(input: { name: string; source: string }): Promise<Sa
   });
 }
 
-/** 导出走原生 fetch：返回的是文件流而非 JSON，直接触发浏览器下载 */
-export async function downloadBomExport(input: {
+export async function getProjects(): Promise<ProjectEntry[]> {
+  const payload = await request<{ ok: boolean; projects: ProjectEntry[] }>(
+    "/api/projects",
+    { method: "GET" },
+    10_000,
+  );
+  return payload.projects ?? [];
+}
+
+export async function getLastProject(): Promise<ProjectRecord | null> {
+  const payload = await request<{ ok: boolean; project: ProjectRecord | null }>(
+    "/api/projects/last",
+    { method: "GET" },
+    60_000,
+  );
+  return payload.project ?? null;
+}
+
+export async function getProject(id: string): Promise<ProjectRecord> {
+  const payload = await request<{ ok: boolean; project: ProjectRecord }>(
+    `/api/projects/${encodeURIComponent(id)}`,
+    { method: "GET" },
+    60_000,
+  );
+  if (!payload.project) throw new SidecarError("项目不存在", "检查 data/projects");
+  return payload.project;
+}
+
+export async function saveProject(project: {
+  id: string;
+  name: string;
+  origin: string | null;
+  data: unknown;
+}): Promise<ProjectEntry> {
+  const payload = await request<{ ok: boolean; project: ProjectEntry }>(
+    "/api/projects",
+    { method: "POST", body: JSON.stringify({ project }) },
+    120_000,
+  );
+  return payload.project;
+}
+
+/** 关窗/整页刷新时用 beacon 兜底：普通 fetch 会在文档卸载时被取消 */
+export function saveProjectBeacon(project: {
+  id: string;
+  name: string;
+  origin: string | null;
+  data: unknown;
+}): boolean {
+  if (typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") return false;
+  const body = new Blob([JSON.stringify({ project })], { type: "application/json" });
+  return navigator.sendBeacon(`${SIDECAR_URL}/api/projects`, body);
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  await request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+/** 导出走原生 fetch：返回的是文件流而非 JSON，直接触发浏览器下载 */export async function downloadBomExport(input: {
   format: "csv" | "xlsx";
   rows: { no: number; name: string; kind: string; qty: number }[];
   title: string;

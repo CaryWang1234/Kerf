@@ -140,9 +140,31 @@ def main() -> int:
                   f"v{expected_version}" in page.content(), f"期望 v{expected_version}")
 
             # ---- 打印管线 ----
+            # 本轮起没有「进页面自动灌 demo」：先在建模页显式用一个示例，再回打印步。
+            page.locator("aside ol a[href='/dev/model']").click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('button')]"
+                ".some(b => b.textContent.trim() === '用示例开始')",
+                timeout=120_000,
+            )
+            page.locator("button", has_text="用示例开始").first.click()
+            page.wait_for_function(
+                "() => (document.querySelector('footer.h-7')?.innerText ?? '').includes('TRI')",
+                timeout=180_000,
+            )
+            page.locator("aside ol a[href='/dev/print']").click()
             page.wait_for_function(
                 "() => [...document.querySelectorAll('button')]"
                 ".some(b => b.textContent.trim() === '切片' && !b.disabled)",
+                timeout=180_000,
+            )
+            # 原 demo 是「一个实例 × qty 8」；现在份数由 + 按钮写进 instance.qty，走到 8
+            card = page.locator("section", has_text="流水线").first
+            for target in range(2, 9):
+                card.locator("button", has_text="+").first.click()
+                wait_until(lambda: f"{target} 份" in card.inner_text(), 90, f"份数 {target}")
+            page.wait_for_function(
+                "() => (document.querySelector('footer.h-7')?.innerText ?? '').includes('8 PCS')",
                 timeout=120_000,
             )
             catalog = get_json(f"{base_api}/api/slicers")
@@ -468,6 +490,10 @@ def main() -> int:
                 # 桌面头部（移动头部 h-12 也在 DOM 里，选错就是空断言）
                 return page.locator("header.h-14").inner_text()
 
+            def rail_text() -> str:
+                # 流程栏（步骤 1..3 + 每步状态）在左侧，切片状态不再放头部
+                return page.locator("aside").first.inner_text()
+
             def pipeline_card():
                 return page.locator("section", has_text="流水线").first
 
@@ -476,12 +502,12 @@ def main() -> int:
                 return int(match.group(1)) if match else -1
 
             # ① 排盘/切片结果归工作台：切页回来还在
-            page.locator("aside nav a[href='/dev/model']").click()
+            page.locator("aside ol a[href='/dev/model']").click()
             page.wait_for_selector("text=MODEL", timeout=30_000)
             page.wait_for_timeout(1200)
             check("C1 切到建模页仍看得到这一盘已切片",
-                  "已切片" in header_text(), header_text().replace("\n", " ")[:120])
-            page.locator("aside nav a[href='/dev/print']").click()
+                  "已切片" in rail_text(), rail_text().replace("\n", " ")[:120])
+            page.locator("aside ol a[href='/dev/print']").click()
             page.wait_for_selector("text=GCODE", timeout=30_000)
             wait_until(lambda: ".gcode" in footer_text(), 60, "G-code 回显")
             check("C2 回到打印页 G-code 仍在（以前是页面局部 state，切走就没了）",
@@ -523,13 +549,10 @@ def main() -> int:
             missing = [ext for ext in (".stl", ".glb", ".obj", ".ply", ".off") if ext not in accept]
             check("V1 导入页接受 5 种网格格式", not missing,
                   f"缺 {missing}，accept={accept!r}")
-            page.wait_for_function(
-                "() => document.body.innerText.includes('导入一个零件')",
-                timeout=30_000,
-            )
-            check("V2 导入页空态文案列出新格式",
-                  all(token in page.content() for token in ("cube-10mm.obj", "cube-10mm.ply", "cube-10mm.off")),
-                  "样例芯片缺 obj/ply/off")
+            page.wait_for_selector("text=BOUNDING BOX", timeout=120_000)
+            check("V2 整页刷新后项目自动恢复（零件没丢）", True)
+            check("V2a 头部显示自动保存状态",
+                  "已保存" in header_text(), header_text().replace("\n", " ")[:120])
 
             # ---- P3/P4 搜索 + BOM ----
             page.goto(f"{base_web}/dev/model", wait_until="networkidle", timeout=120_000)

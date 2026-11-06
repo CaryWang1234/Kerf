@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type DragEvent } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
 import ModelSearch from "@/components/search/ModelSearch";
-import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
+import DevShell, { ToolButton, type DevStatusItem } from "@/components/shell/DevShell";
 import { IconImport } from "@/components/shell/icons";
 import {
   ACCEPTED_EXTENSIONS,
@@ -74,7 +74,7 @@ function describeProcessedPart(part: Part | null): string | null {
 export default function PreviewPage() {
   // 当前零件是三个页面共享的状态：这里只读 store，不再自己留一份副本，
   // 否则切页重挂载就会显示成空的，看起来像导入的东西丢了。
-  const assembly = useWorkbench().assembly;
+  const { assembly, hydrated } = useWorkbench();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -107,7 +107,8 @@ export default function PreviewPage() {
         setWorkbenchAssembly(next, "import");
         setWorkbenchScad(null);
       } catch (cause) {
-        setWorkbenchAssembly(null);
+        // 导入失败保留当前零件：清空会就地卸载 3D 视口（React 19 + R3F 的
+        // removeChild 问题），而且用户本来也不该因为选错文件丢掉手上的模型
         if (cause instanceof ImportError) {
           setError(`${cause.message}${cause.hint ? `（${cause.hint}）` : ""}`);
         } else {
@@ -209,8 +210,7 @@ export default function PreviewPage() {
 
   return (
     <DevShell
-      title="导入预览"
-      eyebrow="STL · GLB · OBJ · PLY · OFF"
+      title="导入"
       actions={
         <>
           {assembly && sizeMm ? (
@@ -226,11 +226,6 @@ export default function PreviewPage() {
           <ToolButton onClick={() => fileInputRef.current?.click()} disabled={busy}>
             {busy ? "解析中…" : "选择文件"}
           </ToolButton>
-          {assembly ? (
-            <ToolLink href="/dev/print" variant="primary">
-              去打印
-            </ToolLink>
-          ) : null}
           <input
             ref={fileInputRef}
             type="file"
@@ -255,7 +250,11 @@ export default function PreviewPage() {
           onDragOver={handleDragOver}
           onDragLeave={() => setDragActive(false)}
         >
-          {assembly ? (
+          {!hydrated ? (
+            <div className="flex h-full items-center justify-center">
+              <p className="kerf-mono text-[11px] text-kerf-faint">正在恢复项目…</p>
+            </div>
+          ) : assembly ? (
             <AssemblyViewer assembly={assembly} enableControls />
           ) : (
             <div className="flex h-full items-center justify-center p-6">
@@ -263,11 +262,12 @@ export default function PreviewPage() {
                 <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-kerf-xl border border-kerf-line bg-kerf-alt/60 text-kerf-muted">
                   <IconImport className="h-5 w-5" />
                 </span>
-                <p className="mt-5 text-[22px] font-semibold tracking-tight text-kerf-fg">
-                  导入一个零件
+                <p className="kerf-mono mt-4 text-[9px] tracking-[0.18em] text-kerf-faint">第 1 步 · 导入</p>
+                <p className="mt-1.5 text-[22px] font-semibold tracking-tight text-kerf-fg">
+                  把一个零件带进项目
                 </p>
-                <p className="mx-auto mt-2 max-w-[340px] text-[12.5px] leading-6 text-kerf-muted">
-                  把网格拖到窗口任意位置。STL/OBJ/PLY/OFF 按 mm 原样导入，GLB 从米换算为 mm。
+                <p className="mx-auto mt-2 max-w-[360px] text-[12.5px] leading-6 text-kerf-muted">
+                  拖到窗口任意位置，或选择文件。STL/OBJ/PLY/OFF 按 mm 原样导入，GLB 从米换算为 mm。
                 </p>
                 <div className="mt-5 flex justify-center">
                   <ToolButton
@@ -278,16 +278,9 @@ export default function PreviewPage() {
                     {busy ? "解析中…" : "选择文件"}
                   </ToolButton>
                 </div>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
-                  {["cube-10mm.stl", "cube-10mm.glb", "cube-10mm.obj", "cube-10mm.ply", "cube-10mm.off"].map((sample) => (
-                    <span
-                      key={sample}
-                      className="kerf-mono rounded-full border border-kerf-line bg-kerf-bg px-2.5 py-1 text-[9px] text-kerf-faint"
-                    >
-                      samples/{sample}
-                    </span>
-                  ))}
-                </div>
+                <p className="kerf-mono mt-4 text-[10px] leading-5 text-kerf-faint">
+                  导入后，左栏的下一步会带你到「建模 / 检查」；也可以直接点第 3 步去排盘。
+                </p>
               </div>
             </div>
           )}

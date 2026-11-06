@@ -47,7 +47,7 @@ const ScadEditor = dynamic(() => import("@/components/model/ScadEditor"), {
   loading: () => <ViewerLoading label="正在加载编辑器…" />,
 });
 
-type Phase = "loading" | "ready" | "rendering" | "error" | "offline";
+type Phase = "loading" | "ready" | "rendering" | "error" | "offline" | "empty";
 
 interface RenderError {
   stage: string;
@@ -62,7 +62,10 @@ export default function ModelPage() {
   const [values, setValues] = useState<Record<string, number>>({});
   const [modelName, setModelName] = useState("phone-holder.scad");
   // 当前零件归 store 所有：建模页不再自己存一份，缩放等跨页操作才会立刻反映到视口
-  const assembly = useWorkbench().assembly;
+  const workbench = useWorkbench();
+  const assembly = workbench.assembly;
+  const hydrated = workbench.hydrated;
+  const projectId = workbench.project?.id ?? null;
   const [report, setReport] = useState<SidecarReport | null>(null);
   const [health, setHealth] = useState<SidecarHealth | null>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
@@ -79,7 +82,7 @@ export default function ModelPage() {
 
   const renderSequence = useRef(0);
   const debounceTimer = useRef<number | null>(null);
-  const didInit = useRef(false);
+  const restoredFor = useRef<string | null>(null);
 
   const doRender = useCallback(
     async (nextSource: string, nextValues: Record<string, number>, nextName: string) => {
@@ -135,38 +138,57 @@ export default function ModelPage() {
     [],
   );
 
-  const initialize = useCallback(async () => {
-    setPhase("loading");
+  /** 从项目恢复编辑器：空项目不自动灌示例，页面不再自带 demo 兜底 */
+  const restoreFromStore = useCallback(async () => {
     importedExtrasRef.current = null;
     setNotice(null);
-    try {
-      const [model, serviceHealth] = await Promise.all([
-        getDefaultModel(),
-        getHealth().catch(() => null),
-      ]);
-      setHealth(serviceHealth);
-      if (!model.ok) throw new Error("sidecar 没有返回示例模型");
+    setError(null);
+    setReport(null);
+    setDurationMs(null);
 
-      // 渲染才是「认领当前零件」的动作，挂载不是。store 里已经有零件时只把源码
-      // 装进编辑器、不自动渲染，否则从导入页切过来会被示例模型冲掉。
-      const store = getWorkbench();
-      const nextSource = store.scad?.source ?? model.source;
-      const nextName = store.scad?.modelName ?? model.name;
-      const definitions = extractScadParams(nextSource);
-      const initialValues = store.scad?.values ?? paramValues(definitions);
-      setModelName(nextName);
-      setSource(nextSource);
+    const store = getWorkbench();
+    if (!store.assembly && !store.scad) {
+      setModelName("untitled.scad");
+      setSource("");
+      setParams([]);
+      setValues({});
+      setPhase("empty");
+      return;
+    }
+    if (store.scad) {
+      const definitions = extractScadParams(store.scad.source);
+      setModelName(store.scad.modelName);
+      setSource(store.scad.source);
       setParams(definitions);
-      setValues(initialValues);
-
+      setValues(store.scad.values);
       if (store.assembly) {
         setPhase("ready");
-        if (store.origin === "import") {
-          setNotice("当前零件来自导入。点渲染会用 SCAD 结果替换它。");
-        }
         return;
       }
-      await doRender(nextSource, initialValues, nextName);
+      await doRender(store.scad.source, store.scad.values, store.scad.modelName);
+      return;
+    }
+    // 只有导入件：编辑器留空，免得把示例源码误当成当前模型
+    setSource("");
+    setParams([]);
+    setValues({});
+    setPhase("ready");
+    setNotice("当前零件来自导入，几何只读。要用代码建模，点「用示例开始」。");
+  }, [doRender]);
+
+  const startExample = useCallback(async () => {
+    setPhase("loading");
+    setNotice(null);
+    try {
+      const model = await getDefaultModel();
+      if (!model.ok) throw new Error("sidecar 没有返回示例模型");
+      const definitions = extractScadParams(model.source);
+      const initialValues = paramValues(definitions);
+      setModelName(model.name);
+      setSource(model.source);
+      setParams(definitions);
+      setValues(initialValues);
+      await doRender(model.source, initialValues, model.name);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "无法加载示例模型";
       const hint = cause instanceof SidecarError ? cause.hint : "";
@@ -176,13 +198,25 @@ export default function ModelPage() {
   }, [doRender]);
 
   useEffect(() => {
-    if (didInit.current) return;
-    didInit.current = true;
-    void initialize();
+    if (!hydrated || !projectId || restoredFor.current === projectId) return;
+    restoredFor.current = projectId;
+    void restoreFromStore();
     return () => {
       if (debounceTimer.current) window.clearTimeout(debounceTimer.current);
     };
-  }, [initialize]);
+  }, [hydrated, projectId, restoreFromStore]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getHealth()
+      .then((serviceHealth) => {
+        if (!cancelled) setHealth(serviceHealth);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const scheduleRender = useCallback(
     (nextSource: string, nextValues: Record<string, number>) => {
@@ -382,8 +416,7 @@ export default function ModelPage() {
 
   return (
     <DevShell
-      title="模型工作台"
-      eyebrow="P1 · SCAD"
+      title="建模"
       actions={
         <>
           <ToolButton onClick={() => setSearchOpen(true)} disabled={importing}>
@@ -391,11 +424,10 @@ export default function ModelPage() {
           </ToolButton>
           <ToolButton
             onClick={() => void doRender(source, values, modelName)}
-            disabled={phase === "rendering" || phase === "loading"}
+            disabled={phase === "rendering" || phase === "loading" || !source.trim()}
           >
             重新渲染
           </ToolButton>
-          <ToolButton onClick={() => void initialize()}>重置示例</ToolButton>
           {assembly ? (
             <ToolLink href="/dev/print" variant="primary">
               去打印
@@ -431,8 +463,10 @@ export default function ModelPage() {
                 exploded={explode}
                 bomNumbers={bomNumbers}
               />
+            ) : phase === "empty" ? (
+              <EmptyProjectState onExample={() => void startExample()} />
             ) : (
-              <ViewerState phase={phase} onRetry={() => void initialize()} />
+              <ViewerState phase={phase} onRetry={() => void startExample()} />
             )}
 
             <div className="pointer-events-auto absolute bottom-4 right-4 flex items-center gap-2 rounded-full border border-kerf-line bg-kerf-card/70 px-3 py-1.5 shadow-lg shadow-black/20 backdrop-blur-md">
@@ -574,6 +608,26 @@ function ReportRow({ label, value, bad = false }: { label: string; value: string
   );
 }
 
+function EmptyProjectState({ onExample }: { onExample: () => void }) {
+  return (
+    <div className="flex h-full items-center justify-center p-6">
+      <div className="max-w-[380px] text-center">
+        <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">第 2 步 · 建模 / 检查</p>
+        <p className="mt-1.5 text-[18px] font-semibold text-kerf-fg">这个项目还没有零件</p>
+        <p className="mt-2 text-[12px] leading-5 text-kerf-muted">
+          从第 1 步导入网格，或者用一个参数化示例开始。
+        </p>
+        <div className="mt-4 flex justify-center gap-2">
+          <ToolLink href="/dev/preview">去导入</ToolLink>
+          <ToolButton variant="primary" onClick={onExample}>
+            用示例开始
+          </ToolButton>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ViewerState({ phase, onRetry }: { phase: Phase; onRetry: () => void }) {
   if (phase === "offline") {
     return (
@@ -594,7 +648,7 @@ function ViewerState({ phase, onRetry }: { phase: Phase; onRetry: () => void }) 
       </div>
     );
   }
-  return <ViewerLoading label={phase === "loading" ? "正在加载示例模型…" : "正在渲染…"} />;
+  return <ViewerLoading label={phase === "loading" ? "正在准备模型…" : "正在渲染…"} />;
 }
 
 function ViewerLoading({ label }: { label: string }) {

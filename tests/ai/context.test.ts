@@ -13,6 +13,9 @@ const assembly = buildAssemblyFromMesh({
 });
 
 const EMPTY: WorkbenchSnapshot = {
+  hydrated: true,
+  project: null,
+  saveState: "idle",
   assembly: null,
   origin: null,
   scad: null,

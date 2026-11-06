@@ -3,9 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
-import { IDENTITY_MAT4, buildAssemblyFromMesh } from "@/lib/importers/common";
+import { assemblyPrintableItems } from "@/lib/bom/rows";
 import { AssemblySchema, type Assembly } from "@/lib/ir/types";
-import { extractScadParams, paramValues } from "@/lib/kernels/scad-params";
 import { requestPlate, requestSlice } from "@/lib/plate/client";
 import type { PlateResult, SliceResult } from "@/lib/plate/types";
 import {
@@ -16,8 +15,7 @@ import {
 } from "@/lib/printers/adapter";
 import { canPerform } from "@/lib/printers/state-machine";
 import type { PrinterKind, PrinterStatus } from "@/lib/printers/types";
-import { getModel, renderModel } from "@/lib/sidecar/client";
-import { reportToPrintability } from "@/lib/sidecar/report";
+import { generateBom } from "@/lib/sidecar/client";
 import { getSlicers, updateSlicerSettings } from "@/lib/slicers/client";
 import type {
   OverrideSpec,
@@ -30,6 +28,7 @@ import {
   assemblyFingerprint,
   getWorkbench,
   setWorkbenchAssembly,
+  setWorkbenchBom,
   setWorkbenchJob,
   useWorkbench,
   useWorkbenchUi,
@@ -68,6 +67,8 @@ export default function PrintPage() {
   const assembly = workbench.assembly;
   const origin = workbench.origin;
   const job = workbench.job;
+  const hydrated = workbench.hydrated;
+  const projectId = workbench.project?.id ?? null;
   const fingerprint = assembly ? assemblyFingerprint(assembly) : null;
   const plate = job?.plate ?? null;
   const slice = job?.slice ?? null;
@@ -93,6 +94,7 @@ export default function PrintPage() {
 
   const bedRef = useRef(220);
   const assemblyRef = useRef<Assembly | null>(assembly);
+  const restoredFor = useRef<string | null>(null);
   const slicerRef = useRef<SlicerCatalog | null>(null);
   const slicerQueue = useRef<Promise<void>>(Promise.resolve());
   const pendingSlicerWrites = useRef(0);
@@ -315,56 +317,21 @@ export default function PrintPage() {
     saveOverrides({ [spec.key]: value });
   }
 
-  const initialize = useCallback(async () => {
-    setBusy("load");
+  /** 项目换人或首次水合完成：有零件就只排一次盘，没零件就停在空状态 */
+  useEffect(() => {
+    if (!hydrated || !projectId || restoredFor.current === projectId) return;
+    restoredFor.current = projectId;
     setLoadError(null);
-    try {
-      const model = await getModel("print-tile.scad");
-      const definitions = extractScadParams(model.source);
-      const result = await renderModel({ source: model.source, params: paramValues(definitions) });
-      if (!result.ok) throw new Error(result.error);
-
-      const mesh = {
-        positions: Float32Array.from(result.mesh.positions),
-        indices: Uint32Array.from(result.mesh.indices),
-      };
-      const base = buildAssemblyFromMesh({
-        fileName: model.name,
-        format: "scad",
-        mesh,
-        printability: reportToPrintability(result.report),
-      });
-      const instances = [
-        {
-          id: crypto.randomUUID(),
-          partId: base.parts[0].id,
-          transform: IDENTITY_MAT4,
-          qty: 8,
-        },
-      ];
-      const eightUp = AssemblySchema.parse({ ...base, instances }) as Assembly;
-      setWorkbenchAssembly(eightUp, "demo");
-      await runPlate(eightUp);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "无法生成示例排盘");
-    } finally {
-      setBusy(null);
-    }
-  }, [runPlate]);
+    const current = getWorkbench().assembly;
+    setBusy(null);
+    if (!current) return;
+    // 有新鲜结果就不白算一遍；零件改了也不自动重排，交给「结果过期」提示让人决定
+    const existing = getWorkbench().job;
+    const fresh = existing?.plate != null && existing.fingerprint === assemblyFingerprint(current);
+    if (!fresh) void runPlate(current);
+  }, [hydrated, projectId, runPlate]);
 
   useEffect(() => {
-    // 挂载时只在「没有新鲜结果」时排盘：切页回来不该白算一遍；
-    // 零件改了也不自动重排，交给「结果过期」提示让人决定（排盘不便宜）。
-    const current = getWorkbench().assembly;
-    if (!current) {
-      void initialize();
-    } else {
-      const existing = getWorkbench().job;
-      const fresh =
-        existing?.plate != null && existing.fingerprint === assemblyFingerprint(current);
-      setBusy(null);
-      if (!fresh) void runPlate(current);
-    }
     void loadSlicers();
     void refreshPrinter("bambu");
     void refreshPrinter("moonraker");
@@ -494,14 +461,10 @@ export default function PrintPage() {
 
   return (
     <DevShell
-      title="打印管线"
-      eyebrow="P2"
+      title="打印"
       actions={
         <>
           <ToolLink href="/dev/model">去建模</ToolLink>
-          <ToolButton onClick={() => void initialize()} disabled={busy !== null}>
-            载入示例
-          </ToolButton>
           <ToolButton onClick={() => assembly && void runPlate(assembly)} disabled={!assembly || busy !== null}>
             重新排盘
           </ToolButton>
@@ -515,7 +478,21 @@ export default function PrintPage() {
       <div className="h-full min-h-0 overflow-y-auto p-3 lg:p-5 xl:overflow-hidden">
         <div className="flex flex-col gap-3 xl:grid xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_400px]">
           <section className="relative flex min-h-[260px] shrink-0 items-center justify-center overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card p-6 xl:min-h-0">
-            {loadError ? (
+            {!hydrated ? (
+              <p className="kerf-mono text-[11px] text-kerf-faint">正在恢复项目…</p>
+            ) : !assembly ? (
+              <div className="max-w-[380px] text-center">
+                <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">第 3 步 · 打印</p>
+                <p className="mt-1.5 text-[18px] font-semibold text-kerf-fg">这一步还没有零件</p>
+                <p className="mt-2 text-[12px] leading-5 text-kerf-muted">
+                  先在第 1 步导入网格，或在第 2 步生成一个模型；这里的排盘、切片和打印机就会接上。
+                </p>
+                <div className="mt-4 flex justify-center gap-2">
+                  <ToolLink href="/dev/preview">去导入</ToolLink>
+                  <ToolLink href="/dev/model">去建模</ToolLink>
+                </div>
+              </div>
+            ) : loadError ? (
               <div className="flex max-w-sm flex-col items-center gap-3">
                 <p className="text-center text-sm text-kerf-danger">{loadError}</p>
                 <AskAiButton
@@ -616,17 +593,31 @@ export default function PrintPage() {
                   index="03"
                   label="切片"
                   value={
-                    slice?.ok
-                      ? `${slice.filename} · ${(slice.gcodeBytes / 1024).toFixed(1)} KB${
-                          slice.printTime ? ` · ${slice.printTime}` : ""
-                        }`
-                      : slice
-                        ? slice.error
-                        : "等待切片"
+                    !assembly
+                      ? "—"
+                      : !slicerReady
+                        ? slicers
+                          ? "未检测到切片器"
+                          : "正在检测切片器…"
+                        : slice?.ok
+                          ? `${slice.filename} · ${(slice.gcodeBytes / 1024).toFixed(1)} KB${
+                              slice.printTime ? ` · ${slice.printTime}` : ""
+                            }`
+                          : slice
+                            ? slice.error
+                            : "等待切片"
                   }
-                  bad={slice ? !slice.ok : false}
+                  bad={Boolean((slice && !slice.ok) || (assembly && slicers && !slicerReady))}
                 />
               </div>
+
+              {assembly && slicers && !slicerReady ? (
+                <div className="border-t border-kerf-line/70 px-3.5 py-2.5">
+                  <p className="text-[10px] leading-4 text-kerf-warn">
+                    没有可用的切片器：在下方 Slicer 卡片里选引擎，或装好 Bambu Studio / OrcaSlicer 后刷新。
+                  </p>
+                </div>
+              ) : null}
 
               {slice && !slice.ok ? (
                 <div className="border-t border-kerf-line/70 px-3.5 py-2.5">
@@ -666,6 +657,8 @@ export default function PrintPage() {
               ) : null}
             </section>
 
+            {assembly ? <PrintBomCard assembly={assembly} /> : null}
+
             <PrinterCard
               kind="bambu"
               view={printers.bambu}
@@ -688,6 +681,70 @@ export default function PrintPage() {
         </div>
       </div>
     </DevShell>
+  );
+}
+
+function PrintBomCard({ assembly }: { assembly: Assembly }) {
+  const bom = useWorkbench().bom;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const items = assemblyPrintableItems(assembly);
+  const total = items.reduce((sum, item) => sum + item.qty, 0);
+
+  const openSheets = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const payload = await generateBom({ parts: items, purchased: [] });
+      if (!payload.ok || !payload.rows) {
+        setError(payload.error ?? "物料清单生成失败");
+        return;
+      }
+      setWorkbenchBom({ title: assembly.name, rows: payload.rows, images: [] });
+      window.open("/dev/bom", "_blank");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "物料清单生成失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card">
+      <div className="flex h-10 items-center justify-between border-b border-kerf-line px-3.5">
+        <span className="text-[12px] font-medium text-kerf-fg">物料清单</span>
+        <span className="kerf-mono text-[9px] tracking-[0.12em] text-kerf-faint">
+          {items.length} 行 · {total} 件
+        </span>
+      </div>
+      <ul className="divide-y divide-kerf-line/70">
+        {items.slice(0, 4).map((item) => (
+          <li key={item.name} className="flex items-center gap-2 px-3.5 py-1.5">
+            <span className="min-w-0 flex-1 truncate text-[11px] text-kerf-fg">{item.name}</span>
+            <span className="kerf-mono shrink-0 text-[10px] text-kerf-muted">×{item.qty}</span>
+          </li>
+        ))}
+        {items.length > 4 ? (
+          <li className="kerf-mono px-3.5 py-1.5 text-[9px] text-kerf-faint">
+            还有 {items.length - 4} 行
+          </li>
+        ) : null}
+      </ul>
+      {error ? <p className="border-t border-kerf-line/70 px-3.5 py-2 text-[10px] text-kerf-danger">{error}</p> : null}
+      <div className="flex items-center justify-between border-t border-kerf-line/70 px-3.5 py-2">
+        <span className="kerf-mono text-[9px] text-kerf-faint">
+          {bom ? "上次导出：" + bom.title : "数量来自装配实例"}
+        </span>
+        <button
+          type="button"
+          onClick={() => void openSheets()}
+          disabled={busy || items.length === 0}
+          className="kerf-mono text-[10px] text-kerf-fg underline decoration-kerf-faint underline-offset-2 transition hover:decoration-kerf-fg disabled:opacity-35"
+        >
+          {busy ? "生成中…" : "打开可打印版"}
+        </button>
+      </div>
+    </section>
   );
 }
 

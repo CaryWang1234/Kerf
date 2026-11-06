@@ -9,11 +9,16 @@ export default function BomPrintPage() {
   if (!bom) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-3 bg-kerf-bg text-kerf-fg">
-        <p className="text-sm text-kerf-muted">没有待打印的 BOM 数据</p>
-        <p className="text-xs text-kerf-faint">在模型工作台点击「PDF」生成</p>
-        <Link href="/dev/model" className="kerf-mono text-xs text-kerf-accent underline">
-          返回模型工作台
-        </Link>
+        <p className="text-sm text-kerf-muted">还没有生成物料清单</p>
+        <p className="text-xs text-kerf-faint">在建模页导出，或在打印步的「物料清单」卡里打开</p>
+        <div className="flex gap-4">
+          <Link href="/dev/print" className="kerf-mono text-xs text-kerf-accent underline">
+            返回打印
+          </Link>
+          <Link href="/dev/model" className="kerf-mono text-xs text-kerf-muted underline">
+            返回建模
+          </Link>
+        </div>
       </main>
     );
   }

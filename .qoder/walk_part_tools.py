@@ -202,6 +202,10 @@ def main() -> int:
         # 走查全程不开它。
         return page.locator("header.h-14")
 
+    def rail_text(page) -> str:
+        # 步骤状态在左侧流程栏（项目名 / 步骤 1..3 / 下一步），头部只留标题与项目条
+        return page.locator("aside").first.inner_text()
+
     def status_strip(page):
         # MODEL / MESH 这类状态项渲染在 <footer>（DevShell.tsx:198）而不是头部，
         # 拿去 header 里找永远找不到。
@@ -260,41 +264,40 @@ def main() -> int:
             page.screenshot(path=str(shot_dir / "tools_scaled.png"))
 
             # --- A：切到建模不得冲掉导入件 ---
-            page.locator("aside nav a[href='/dev/model']").click()
+            page.locator("aside ol a[href='/dev/model']").click()
             page.wait_for_selector("text=MODEL", timeout=30_000)
-            page.wait_for_selector("#param-pipeDiaMm", timeout=30_000)
+            # 新流程不再自动灌示例源码：导入件在建模页是只读几何，编辑器留空
+            page.wait_for_selector("text=当前零件来自导入", timeout=30_000)
             status = wait_for_settle(page)
-            header = desktop_header(page).inner_text()
-            # modelName 的 useState 初值本身就是 phone-holder.scad，看它等于没看。
-            # 参数滑块的 id 来自 extractScadParams(示例源码)，只有 initialize() 真的
-            # 跑完才会出现——这才是"页面初始化过"的证据。
-            check("建模页 initialize 确实跑了（示例参数滑块生成）",
-                  page.locator("#param-pipeDiaMm").count() >= 1)
+            rail = rail_text(page)
             check("建模页没有偷偷渲染（MESH 仍是 —）",
                   "MESH" in status and "TRI" not in status,
                   status.replace("\n", " ")[:120])
-            check("当前零件仍是导入件（origin 未被冲掉）",
-                  "导入 ·" in header, header.replace("\n", " ")[:120])
+            check("当前零件仍是导入件（步骤 1 显示导入文件名）",
+                  "cube-10mm" in rail, rail.replace("\n", " ")[:120])
             check("给了「渲染会替换导入件」提示",
                   page.locator("text=当前零件来自导入").count() >= 1)
 
-            # 重置示例走的是同一条 initialize() 路径，同样不许改朝换代
-            page.locator("button", has_text="重置示例").click()
+            # 重挂建模页走的是同一条项目恢复路径，同样不许改朝换代
+            page.locator("aside ol a[href='/dev/print']").click()
+            page.wait_for_selector("text=BED", timeout=30_000)
+            page.locator("aside ol a[href='/dev/model']").click()
+            page.wait_for_selector("text=当前零件来自导入", timeout=30_000)
             status2 = wait_for_settle(page)
-            header2 = desktop_header(page).inner_text()
-            check("重置示例后当前零件仍是导入件", "导入 ·" in header2,
-                  header2.replace("\n", " ")[:120])
-            check("重置示例后仍未自动渲染", "TRI" not in status2,
+            rail2 = rail_text(page)
+            check("重挂建模页后当前零件仍是导入件", "cube-10mm" in rail2,
+                  rail2.replace("\n", " ")[:120])
+            check("重挂后仍未自动渲染", "TRI" not in status2,
                   status2.replace("\n", " ")[:120])
 
             # --- A：切到打印、再切回导入，零件与尺寸都还在 ---
-            page.locator("aside nav a[href='/dev/print']").click()
+            page.locator("aside ol a[href='/dev/print']").click()
             page.wait_for_selector("text=BED", timeout=30_000)
-            print_header = desktop_header(page).inner_text()
-            check("打印页接住的是同一个导入件", "导入 ·" in print_header,
-                  print_header.replace("\n", " ")[:120])
+            print_rail = rail_text(page)
+            check("打印页接住的是同一个导入件", "cube-10mm" in print_rail,
+                  print_rail.replace("\n", " ")[:120])
 
-            page.locator("aside nav a[href='/dev/preview']").click()
+            page.locator("aside ol a[href='/dev/preview']").click()
             page.wait_for_selector("text=BOUNDING BOX", timeout=30_000)
             check("切回导入页零件没变成空（缩放结果仍在）",
                   bbox_of(page) == ("100.0", "100.0", "100.0"), str(bbox_of(page)))
