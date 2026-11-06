@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildWorkbenchContext, contextFingerprint } from "../../lib/ai/context";
-import { buildAssemblyFromMesh } from "../../lib/importers/common";
-import type { WorkbenchSnapshot } from "../../lib/workbench";
+import { buildAssemblyFromMesh, scaleAssemblyPart } from "../../lib/importers/common";
+import { assemblyFingerprint, type WorkbenchSnapshot } from "../../lib/workbench";
 
 const assembly = buildAssemblyFromMesh({
   fileName: "bracket.stl",
@@ -12,7 +12,14 @@ const assembly = buildAssemblyFromMesh({
   },
 });
 
-const EMPTY: WorkbenchSnapshot = { assembly: null, origin: null, scad: null, bom: null, ui: null };
+const EMPTY: WorkbenchSnapshot = {
+  assembly: null,
+  origin: null,
+  scad: null,
+  bom: null,
+  job: null,
+  ui: null,
+};
 
 describe("buildWorkbenchContext", () => {
   it("空工作台报 empty 而不是编造状态", () => {
@@ -87,5 +94,57 @@ describe("buildWorkbenchContext", () => {
 
     const third = buildWorkbenchContext({ ...EMPTY, assembly, ui: { page: "model", phase: "error" } });
     expect(contextFingerprint(third)).not.toBe(contextFingerprint(first));
+  });
+
+  const plate = {
+    ok: true as const,
+    bedMm: 220,
+    spacingMm: 2,
+    items: [],
+    count: 1,
+    totalTriangles: 2,
+  };
+  const slice = {
+    ok: true as const,
+    engine: "bambu",
+    engineLabel: "Bambu",
+    profile: { machine: "m", process: "p", filament: "f" },
+    placements: [],
+    filename: "a.gcode",
+    gcodePath: "/tmp/a.gcode",
+    gcodeBytes: 10,
+    durationMs: 5,
+    stderrTail: "",
+    bedMm: 220,
+    printTime: "1h2m",
+  };
+
+  it("切到别页后，AI 仍能看到这一盘的排盘与切片结果", () => {
+    const context = buildWorkbenchContext({
+      ...EMPTY,
+      assembly,
+      origin: "import",
+      ui: { page: "model" },
+      job: { fingerprint: assemblyFingerprint(assembly), plate, slice, updatedAt: 1 },
+    });
+    expect(context.plate).toEqual({ count: 1, bedMm: 220 });
+    expect(context.slice).toEqual({
+      ok: true,
+      file: "a.gcode",
+      path: "/tmp/a.gcode",
+      printTime: "1h2m",
+    });
+  });
+
+  it("零件改过以后，旧 job 不能冒充当前结果", () => {
+    const scaled = scaleAssemblyPart(assembly, assembly.parts[0].id, 2);
+    const context = buildWorkbenchContext({
+      ...EMPTY,
+      assembly: scaled,
+      ui: { page: "print" },
+      job: { fingerprint: assemblyFingerprint(assembly), plate, slice, updatedAt: 1 },
+    });
+    expect(context.plate).toBeNull();
+    expect(context.slice).toBeNull();
   });
 });

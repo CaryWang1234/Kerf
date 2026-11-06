@@ -1,5 +1,5 @@
 import type { Assembly } from "../ir/types";
-import type { WorkbenchSnapshot } from "../workbench";
+import { assemblyFingerprint, type WorkbenchSnapshot } from "../workbench";
 import type { AiWorkspaceContext } from "./types";
 
 function round(value: number): number {
@@ -29,8 +29,11 @@ function triangles(assembly: Assembly): number {
  * （源码走 sync_workspace，网格由服务端自己存）。
  */
 export function buildWorkbenchContext(snapshot: WorkbenchSnapshot): AiWorkspaceContext {
-  const { assembly, origin, scad, bom, ui } = snapshot;
+  const { assembly, origin, scad, bom, job, ui } = snapshot;
   const rows = bom?.rows ?? [];
+  // 切页之后打印页的 ui 会被清空，排盘/切片结果还在工作台里；但零件变了就不算数
+  const freshJob =
+    job && assembly && job.fingerprint === assemblyFingerprint(assembly) ? job : null;
   return {
     page: ui?.page ?? (assembly ? (origin ?? "unknown") : "empty"),
     origin,
@@ -58,8 +61,19 @@ export function buildWorkbenchContext(snapshot: WorkbenchSnapshot): AiWorkspaceC
             .map((row) => ({ name: row.name, qty: row.qty })),
         }
       : null,
-    plate: ui?.plate ?? null,
-    slice: ui?.slice ?? null,
+    plate: freshJob?.plate?.ok
+      ? { count: freshJob.plate.count, bedMm: freshJob.plate.bedMm }
+      : (ui?.plate ?? null),
+    slice: freshJob?.slice
+      ? freshJob.slice.ok
+        ? {
+            ok: true,
+            file: freshJob.slice.filename,
+            path: freshJob.slice.gcodePath,
+            printTime: freshJob.slice.printTime,
+          }
+        : { ok: false, error: freshJob.slice.error }
+      : (ui?.slice ?? null),
     printers: ui?.printers ?? null,
     slicer: ui?.slicer ?? null,
     updatedAt: Date.now(),

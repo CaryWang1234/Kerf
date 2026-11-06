@@ -25,7 +25,15 @@ import type {
   SlicerOverrides,
   SlicerSettingsUpdate,
 } from "@/lib/slicers/types";
-import { ORIGIN_LABELS, setWorkbenchAssembly, useWorkbench, useWorkbenchUi, type WorkbenchOrigin } from "@/lib/workbench";
+import {
+  ORIGIN_LABELS,
+  assemblyFingerprint,
+  getWorkbench,
+  setWorkbenchAssembly,
+  setWorkbenchJob,
+  useWorkbench,
+  useWorkbenchUi,
+} from "@/lib/workbench";
 
 interface PrinterView {
   status?: PrinterStatus;
@@ -54,13 +62,18 @@ function compactOverrides(overrides: SlicerOverrides): SlicerOverrides {
 }
 
 export default function PrintPage() {
+  // 当前零件与这一盘的结果都归工作台：打印页不再拷一份到本地 state，
+  // 否则在头部工具里缩放/垫底之后，视口和切片还停在旧几何上。
   const workbench = useWorkbench();
-  const initial = useRef({ assembly: workbench.assembly, origin: workbench.origin }).current;
-  const [assembly, setAssembly] = useState<Assembly | null>(initial.assembly);
-  const [origin, setOrigin] = useState<WorkbenchOrigin | null>(initial.origin);
+  const assembly = workbench.assembly;
+  const origin = workbench.origin;
+  const job = workbench.job;
+  const fingerprint = assembly ? assemblyFingerprint(assembly) : null;
+  const plate = job?.plate ?? null;
+  const slice = job?.slice ?? null;
+  /** 结果是对旧几何算的：保留展示但必须显眼地标出来 */
+  const stale = Boolean(job && fingerprint && job.fingerprint !== fingerprint);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [plate, setPlate] = useState<PlateResult | null>(null);
-  const [slice, setSlice] = useState<SliceResult | null>(null);
   const [busy, setBusy] = useState<"load" | "plate" | "slice" | null>("load");
   const [printers, setPrinters] = useState<Record<PrinterKind, PrinterView>>({
     bambu: {},
@@ -79,10 +92,12 @@ export default function PrintPage() {
   const [moreOverrides, setMoreOverrides] = useState(false);
 
   const bedRef = useRef(220);
-  const assemblyRef = useRef<Assembly | null>(initial.assembly);
+  const assemblyRef = useRef<Assembly | null>(assembly);
   const slicerRef = useRef<SlicerCatalog | null>(null);
   const slicerQueue = useRef<Promise<void>>(Promise.resolve());
   const pendingSlicerWrites = useRef(0);
+  /** 一份（整套实例）的份数；排盘与 BOM 的需打印数读的都是 instance.qty */
+  const copies = assembly?.instances.reduce((max, item) => Math.max(max, item.qty), 1) ?? 1;
 
   const adapters = useMemo<Record<PrinterKind, PrinterAdapter>>(
     () => ({ bambu: createBambuAdapter(), moonraker: createMoonrakerAdapter() }),
@@ -99,12 +114,14 @@ export default function PrintPage() {
     page: "print",
     phase: busy ? `执行中：${busy}` : "ready",
     renderError: slicerError ?? loadError,
-    plate: plate?.ok ? { count: plate.count, bedMm: plate.bedMm } : null,
-    slice: slice
-      ? slice.ok
-        ? { ok: true, file: slice.filename, path: slice.gcodePath, printTime: slice.printTime }
-        : { ok: false, error: slice.error }
-      : null,
+    // 过期结果照样显示给人看，但不许进 AI 快照冒充当前状态
+    plate: !stale && plate?.ok ? { count: plate.count, bedMm: plate.bedMm } : null,
+    slice:
+      !stale && slice
+        ? slice.ok
+          ? { ok: true, file: slice.filename, path: slice.gcodePath, printTime: slice.printTime }
+          : { ok: false, error: slice.error }
+        : null,
     printers: {
       bambu: printers.bambu.status?.state ?? (printers.bambu.configured ? "unknown" : "未配置"),
       moonraker:
@@ -146,15 +163,27 @@ export default function PrintPage() {
 
   const runPlate = useCallback(async (target: Assembly, bed = bedRef.current) => {
     setBusy("plate");
-    setSlice(null);
+    const targetFingerprint = assemblyFingerprint(target);
     try {
-      setPlate(await requestPlate(target, bed));
+      const result = await requestPlate(target, bed);
+      // 排盘换了，旧的切片产物就不再对应这一盘
+      setWorkbenchJob({
+        fingerprint: targetFingerprint,
+        plate: result,
+        slice: null,
+        updatedAt: Date.now(),
+      });
     } catch (error) {
-      setPlate({
-        ok: false,
-        stage: "plate",
-        error: error instanceof Error ? error.message : "排盘失败",
-        hint: "检查 sidecar 是否运行",
+      setWorkbenchJob({
+        fingerprint: targetFingerprint,
+        plate: {
+          ok: false,
+          stage: "plate",
+          error: error instanceof Error ? error.message : "排盘失败",
+          hint: "检查 sidecar 是否运行",
+        },
+        slice: null,
+        updatedAt: Date.now(),
       });
     } finally {
       setBusy(null);
@@ -185,6 +214,13 @@ export default function PrintPage() {
     [runPlate],
   );
 
+  /** 切片设置一改，上一份 G-code 就不代表当前工艺了；排盘不受影响 */
+  const clearSlice = useCallback(() => {
+    const current = getWorkbench().job;
+    if (!current) return;
+    setWorkbenchJob({ ...current, slice: null, updatedAt: Date.now() });
+  }, []);
+
   const applySlicerPatch = useCallback(
     (patch: SlicerSettingsUpdate) => {
       pendingSlicerWrites.current += 1;
@@ -214,7 +250,7 @@ export default function PrintPage() {
             };
             slicerRef.current = next;
             setSlicers(next);
-            setSlice(null);
+            clearSlice();
             const nextBed = result.settings.bedMmMin ?? 220;
             if (nextBed !== bedRef.current) {
               bedRef.current = nextBed;
@@ -231,8 +267,25 @@ export default function PrintPage() {
         })
         .catch(() => undefined);
     },
-    [runPlate],
+    [clearSlice, runPlate],
   );
+
+  /**
+   * 份数写进 instance.qty：排盘按 qty 复制，BOM 的「需打印」也按 qty 求和，
+   * 一个数字同时喂给两处，不再靠八连排示例凑件数。
+   */
+  function setCopies(next: number) {
+    const current = getWorkbench().assembly;
+    if (!current) return;
+    const count = Math.max(1, Math.min(99, Math.round(next)));
+    if (count === copies) return;
+    const nextAssembly = AssemblySchema.parse({
+      ...current,
+      instances: current.instances.map((instance) => ({ ...instance, qty: count })),
+    }) as Assembly;
+    setWorkbenchAssembly(nextAssembly, getWorkbench().origin);
+    void runPlate(nextAssembly);
+  }
 
   function saveOverrides(patch: Partial<SlicerOverrides>) {
     if (!slicerRef.current) return;
@@ -281,15 +334,15 @@ export default function PrintPage() {
         mesh,
         printability: reportToPrintability(result.report),
       });
-      const instances = Array.from({ length: 8 }, () => ({
-        id: crypto.randomUUID(),
-        partId: base.parts[0].id,
-        transform: IDENTITY_MAT4,
-        qty: 1,
-      }));
+      const instances = [
+        {
+          id: crypto.randomUUID(),
+          partId: base.parts[0].id,
+          transform: IDENTITY_MAT4,
+          qty: 8,
+        },
+      ];
       const eightUp = AssemblySchema.parse({ ...base, instances }) as Assembly;
-      setAssembly(eightUp);
-      setOrigin("demo");
       setWorkbenchAssembly(eightUp, "demo");
       await runPlate(eightUp);
     } catch (error) {
@@ -300,16 +353,23 @@ export default function PrintPage() {
   }, [runPlate]);
 
   useEffect(() => {
-    if (initial.assembly) {
-      setBusy(null);
-      void runPlate(initial.assembly);
-    } else {
+    // 挂载时只在「没有新鲜结果」时排盘：切页回来不该白算一遍；
+    // 零件改了也不自动重排，交给「结果过期」提示让人决定（排盘不便宜）。
+    const current = getWorkbench().assembly;
+    if (!current) {
       void initialize();
+    } else {
+      const existing = getWorkbench().job;
+      const fresh =
+        existing?.plate != null && existing.fingerprint === assemblyFingerprint(current);
+      setBusy(null);
+      if (!fresh) void runPlate(current);
     }
     void loadSlicers();
     void refreshPrinter("bambu");
     void refreshPrinter("moonraker");
-  }, [initial.assembly, initialize, loadSlicers, refreshPrinter, runPlate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     assemblyRef.current = assembly;
@@ -326,21 +386,28 @@ export default function PrintPage() {
   }, [overridesKey]);
 
   const runSlice = useCallback(async () => {
-    if (!assembly) return;
+    if (!assembly || !fingerprint) return;
     setBusy("slice");
+    const keepPlate = getWorkbench().job?.plate ?? null;
     try {
-      setSlice(await requestSlice(assembly, assembly.name, bedRef.current));
+      const result = await requestSlice(assembly, assembly.name, bedRef.current);
+      setWorkbenchJob({ fingerprint, plate: keepPlate, slice: result, updatedAt: Date.now() });
     } catch (error) {
-      setSlice({
-        ok: false,
-        stage: "slice",
-        error: error instanceof Error ? error.message : "切片失败",
-        hint: "检查 sidecar 与切片设置",
+      setWorkbenchJob({
+        fingerprint,
+        plate: keepPlate,
+        slice: {
+          ok: false,
+          stage: "slice",
+          error: error instanceof Error ? error.message : "切片失败",
+          hint: "检查 sidecar 与切片设置",
+        },
+        updatedAt: Date.now(),
       });
     } finally {
       setBusy(null);
     }
-  }, [assembly]);
+  }, [assembly, fingerprint]);
 
   const runPrinterAction = useCallback(
     async (kind: PrinterKind, action: "pause" | "resume" | "cancel" | "start") => {
@@ -406,6 +473,11 @@ export default function PrintPage() {
       tone: slicerError ? "error" : "default",
     },
     { label: "SOURCE", value: origin ? ORIGIN_LABELS[origin] : "—" },
+    {
+      label: "JOB",
+      value: stale ? "过期" : slice?.ok ? "已切片" : plate?.ok ? "已排盘" : "—",
+      tone: stale ? "error" : "default",
+    },
     { label: "PLATE", value: plate?.ok ? `${plate.count} PCS` : "—" },
     {
       label: "GCODE",
@@ -484,16 +556,49 @@ export default function PrintPage() {
             <section className="overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card">
               <div className="flex h-10 items-center justify-between border-b border-kerf-line px-3.5">
                 <span className="text-[12px] font-medium text-kerf-fg">流水线</span>
-                <span className="kerf-mono rounded-full border border-kerf-line px-2 py-0.5 text-[9px] tracking-[0.14em] text-kerf-faint">
-                  8-UP
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="kerf-mono text-[9px] tracking-[0.14em] text-kerf-faint">份数</span>
+                  <button
+                    type="button"
+                    onClick={() => setCopies(copies - 1)}
+                    disabled={!assembly || copies <= 1 || busy !== null}
+                    className="kerf-mono h-5 w-5 rounded-kerf-sm border border-kerf-line text-[11px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-95 active:duration-[90ms] disabled:opacity-35 disabled:hover:bg-transparent"
+                  >
+                    −
+                  </button>
+                  <span className="kerf-mono w-5 text-center text-[11px] text-kerf-fg">{copies}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCopies(copies + 1)}
+                    disabled={!assembly || copies >= 99 || busy !== null}
+                    className="kerf-mono h-5 w-5 rounded-kerf-sm border border-kerf-line text-[11px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-95 active:duration-[90ms] disabled:opacity-35 disabled:hover:bg-transparent"
+                  >
+                    +
+                  </button>
+                </div>
               </div>
+
+              {stale ? (
+                <div className="flex items-center justify-between gap-2 border-b border-kerf-line/70 bg-kerf-warn/10 px-3.5 py-2">
+                  <span className="text-[10px] leading-4 text-kerf-warn">
+                    零件已变，下面的结果是旧几何算的
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => assembly && void runPlate(assembly)}
+                    disabled={busy !== null}
+                    className="kerf-mono shrink-0 text-[10px] text-kerf-fg underline decoration-kerf-faint underline-offset-2 disabled:opacity-35"
+                  >
+                    重新排盘
+                  </button>
+                </div>
+              ) : null}
 
               <div className="divide-y divide-kerf-line/70">
                 <Step
                   index="01"
                   label="装配"
-                  value={assembly ? `${assembly.instances.length} 个实例 · ${assembly.name}` : "—"}
+                  value={assembly ? `${copies} 份 · ${assembly.name}` : "—"}
                 />
                 <Step
                   index="02"

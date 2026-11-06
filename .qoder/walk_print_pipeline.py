@@ -1,12 +1,17 @@
 # /// script
 # Kerf 打印管线 + AI 模型管理走查（SLATE .qoder/walk_*.py 同款做法）
-# verify: app/dev/print/page.tsx,components/ai/AiPanel.tsx,server/slicers/registry.py,server/slicers/runner.py,server/ai/config.py,server/ai/router.py
+# verify: app/dev/print/page.tsx,components/ai/AiPanel.tsx,lib/workbench.ts,lib/ai/context.ts,
+#         components/shell/DevShell.tsx,server/slicers/registry.py,server/slicers/runner.py,
+#         server/ai/config.py,server/ai/router.py
 #
 # 手工点按走查太慢也太不可复现，这里把两条主链路一次跑完：
 # ① 打印管线：切片器就绪 → 页脚 BED/SLICER 与 GET /api/slicers 一致 →
 #    层高 0.24 / 填充 15 / 支撑 开 三项覆盖逐一落库且输入框不被重置 →
 #    点「切片」→ Step 03 出现 *.gcode · 大小 · 时长 →
 #    gcode 文件真实存在，且头部真的带上了三项覆盖（不是只在 UI 上好看）。
+# ①b 页面连接（C1–C6）：这一盘结果归工作台，切到建模页再回来 G-code 还在；
+#    份数写 instance.qty，排盘件数立刻跟着变；在打印页用零件工具缩放后，
+#    旧结果必须标成过期、且不自动重排，点重排才按新几何算。
 # ② AI 模型管理：模板添加端点 → 保存后 GET /api/ai/settings 有且密钥被掩码 →
 #    测试连接打不可达端点必须给出失败文案（不许静默成功）→ 移除后归零。
 # 数据目录与 distDir 都隔离（KERF_DATA_DIR / NEXT_DIST_DIR），可与手动 dev 并存。
@@ -454,6 +459,61 @@ def main() -> int:
             focused = page.evaluate("() => document.activeElement?.tagName")
             check("K23c 输入框拿到焦点", focused == "TEXTAREA", str(focused))
             page.keyboard.press("Escape")
+
+            # ---- 连接：份数 / 结果过期 / 跨页 job ----
+            def footer_text() -> str:
+                return page.locator("footer.h-7").inner_text()
+
+            def header_text() -> str:
+                # 桌面头部（移动头部 h-12 也在 DOM 里，选错就是空断言）
+                return page.locator("header.h-14").inner_text()
+
+            def pipeline_card():
+                return page.locator("section", has_text="流水线").first
+
+            def copies_now() -> int:
+                match = re.search(r"(\d+)\s*份", pipeline_card().inner_text())
+                return int(match.group(1)) if match else -1
+
+            # ① 排盘/切片结果归工作台：切页回来还在
+            page.locator("aside nav a[href='/dev/model']").click()
+            page.wait_for_selector("text=MODEL", timeout=30_000)
+            page.wait_for_timeout(1200)
+            check("C1 切到建模页仍看得到这一盘已切片",
+                  "已切片" in header_text(), header_text().replace("\n", " ")[:120])
+            page.locator("aside nav a[href='/dev/print']").click()
+            page.wait_for_selector("text=GCODE", timeout=30_000)
+            wait_until(lambda: ".gcode" in footer_text(), 60, "G-code 回显")
+            check("C2 回到打印页 G-code 仍在（以前是页面局部 state，切走就没了）",
+                  ".gcode" in footer_text(), footer_text().replace("\n", " ")[:140])
+
+            # ② 份数：写 instance.qty，排盘与 BOM 的需打印数读的是同一个数字
+            copies_before = copies_now()
+            check("C3 份数读作 8（示例八连排改成一个实例 × qty 8）",
+                  copies_before == 8, str(copies_before))
+            pipeline_card().locator("button", has_text="+").first.click()
+            wait_until(lambda: f"{copies_before + 1} 份" in pipeline_card().inner_text(), 60, "份数 +1")
+            wait_until(lambda: f"{copies_before + 1} PCS" in footer_text(), 60, "排盘跟着加件")
+            check("C4 加一份后排盘件数同步",
+                  f"{copies_before + 1} PCS" in footer_text(), footer_text().replace("\n", " ")[:140])
+
+            # ③ 零件变了：旧结果留在原地但必须标成过期，且不自动重排
+            page.locator("details > summary", has_text="零件").click()
+            page.locator("details button", has_text="×0.1").click()
+            page.wait_for_selector("text=零件已变", timeout=20_000)
+            check("C5 缩放后结果标记为过期", "过期" in footer_text(),
+                  footer_text().replace("\n", " ")[:140])
+            # 这个按钮点下去横幅立刻卸载，常规 click 会在「等元素稳定」的重试里丢目标；
+            # 直接派发 DOM click，再用横幅消失作为完成信号。
+            replate = pipeline_card().locator("button", has_text="重新排盘")
+            replate.wait_for(state="visible", timeout=15_000)
+            replate.dispatch_event("click")
+            page.wait_for_selector("text=零件已变", state="detached", timeout=90_000)
+            wait_until(lambda: f"{copies_before + 1} PCS" in footer_text(), 90, "重排完成")
+            check("C6 重新排盘后过期提示消失且件数按新几何重算",
+                  "过期" not in footer_text() and f"{copies_before + 1} PCS" in footer_text(),
+                  footer_text().replace("\n", " ")[:140])
+            page.screenshot(path=str(shot_dir / "walk_print_connected.png"), full_page=True)
 
             check("K18 无 pageerror", not page_errors, "; ".join(page_errors[:3]))
 
