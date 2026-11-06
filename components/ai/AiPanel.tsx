@@ -997,7 +997,7 @@ export default function AiPanel({ onClose }: { onClose: () => void }) {
                     {messages.map((message) =>
                       message.role === "user" ? (
                         <div key={message.id} className="flex justify-end">
-                          <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[18px_18px_6px_18px] bg-kerf-fg px-4 py-2.5 text-[13px] leading-6 text-kerf-bg">
+                          <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[14px_14px_5px_14px] bg-kerf-fg px-4 py-2.5 text-[13px] leading-6 text-kerf-bg">
                             {message.content}
                           </div>
                         </div>

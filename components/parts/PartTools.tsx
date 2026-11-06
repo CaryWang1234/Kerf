@@ -76,7 +76,7 @@ export default function PartTools() {
       onToggle={(event) => setOpen(event.currentTarget.open)}
       className="relative"
     >
-      <summary className="kerf-mono flex h-8 cursor-pointer list-none select-none items-center gap-1.5 rounded-kerf-md border border-kerf-line bg-kerf-card px-2.5 text-[10px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg [&::-webkit-details-marker]:hidden">
+      <summary className="kerf-mono flex h-8 cursor-pointer list-none select-none items-center gap-1.5 rounded-kerf-md border border-kerf-line bg-kerf-card px-2.5 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:text-kerf-fg active:scale-[.98] active:duration-[90ms] [&::-webkit-details-marker]:hidden">
         零件
         <span className="text-kerf-faint">{edgeOf(size, 0)}×{edgeOf(size, 1)}×{edgeOf(size, 2)}</span>
       </summary>
@@ -113,7 +113,7 @@ export default function PartTools() {
               type="button"
               onClick={seatOnBed}
               disabled={seated}
-              className="kerf-mono shrink-0 rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg disabled:opacity-35"
+              className="kerf-mono shrink-0 rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms] disabled:opacity-35 disabled:hover:bg-transparent"
             >
               {seated ? "已在床面" : "垫底到 Z=0"}
             </button>
@@ -161,7 +161,7 @@ export default function PartTools() {
                 key={quick}
                 type="button"
                 onClick={() => apply(quick)}
-                className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg"
+                className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms]"
               >
                 ×{quick}
               </button>

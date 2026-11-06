@@ -10,7 +10,7 @@ import PartTools from "@/components/parts/PartTools";
 import ThemeToggle from "@/components/theme/ThemeToggle";
 import { closeAiPanel, toggleAiPanel, useAiPanelOpen } from "@/lib/ai/handoff";
 import { getHealth } from "@/lib/sidecar/client";
-import { ORIGIN_LABELS, useWorkbench } from "@/lib/workbench";
+import { ORIGIN_LABELS, assemblyFingerprint, useWorkbench } from "@/lib/workbench";
 
 export interface DevStatusItem {
   label: string;
@@ -33,10 +33,10 @@ const NAV = [
 ];
 
 const BUTTON_BASE =
-  "kerf-mono inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 text-[10px] uppercase tracking-[0.08em] transition disabled:cursor-not-allowed disabled:opacity-35";
+  "kerf-mono inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 text-[10px] uppercase tracking-[0.08em] transition duration-[140ms] ease-[cubic-bezier(.2,.8,.2,1)] hover:-translate-y-px active:translate-y-px active:scale-[.985] active:duration-[90ms] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:translate-y-0";
 
 const BUTTON_STYLES = {
-  primary: "bg-kerf-accent text-kerf-accent-fg hover:opacity-85",
+  primary: "bg-kerf-accent text-kerf-accent-fg hover:bg-kerf-accent-hover",
   ghost:
     "border border-kerf-line bg-kerf-card text-kerf-muted hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg",
 } as const;
@@ -71,6 +71,19 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
   }, []);
 
   const originLabel = workbench.origin ? ORIGIN_LABELS[workbench.origin] : null;
+  // 这一盘切没切过、切的是不是当前几何：切页之后也该看得见
+  const jobSlice = workbench.job?.slice ?? null;
+  const jobFresh = Boolean(
+    workbench.job &&
+      workbench.assembly &&
+      workbench.job.fingerprint === assemblyFingerprint(workbench.assembly),
+  );
+  const jobLabel = !jobSlice
+    ? null
+    : jobSlice.ok
+      ? `${jobFresh ? "已切片" : "结果过期"} · ${jobSlice.printTime || "GCODE"}`
+      : "切片失败";
+  const jobTone = !jobSlice || !jobFresh ? "faint" : jobSlice.ok ? "accent" : "danger";
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   return (
@@ -90,10 +103,10 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
                 href={item.href}
                 aria-label={item.label}
                 aria-current={active ? "page" : undefined}
-                className={`flex h-9 w-9 items-center justify-center rounded-kerf-md transition ${
+                className={`flex h-9 w-9 items-center justify-center rounded-kerf-md transition duration-[140ms] hover:bg-kerf-hover active:scale-[.96] active:duration-[90ms] ${
                   active
                     ? "bg-kerf-active text-kerf-fg"
-                    : "text-kerf-muted hover:bg-kerf-hover hover:text-kerf-fg"
+                    : "text-kerf-muted hover:text-kerf-fg"
                 }`}
               >
                 <Icon className="h-[18px] w-[18px]" />
@@ -107,7 +120,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
             onClick={toggleAiPanel}
             title="AI 助手（Ctrl+I）"
             aria-pressed={aiOpen}
-            className={`flex h-9 w-9 items-center justify-center rounded-kerf-md transition ${
+            className={`flex h-9 w-9 items-center justify-center rounded-kerf-md transition duration-[140ms] active:scale-[.96] active:duration-[90ms] ${
               aiOpen ? "bg-kerf-accent-soft text-kerf-accent" : "text-kerf-muted hover:bg-kerf-hover hover:text-kerf-fg"
             }`}
           >
@@ -121,7 +134,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
         <Link
           href="/dev/preview"
           title="KERF"
-          className="mb-5 flex h-10 w-10 items-center justify-center rounded-kerf-md bg-kerf-fg text-kerf-bg transition hover:opacity-85"
+          className="mb-5 flex h-10 w-10 items-center justify-center rounded-kerf-md bg-kerf-fg text-kerf-bg transition duration-[140ms] hover:opacity-90 active:scale-[.96] active:duration-[90ms]"
         >
           <KerfMark className="h-[30px] w-[30px]" tone="accent" />
         </Link>
@@ -134,7 +147,7 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
                 key={item.href}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`relative flex w-[58px] flex-col items-center gap-1 rounded-kerf-md py-2 transition ${
+                className={`relative flex w-[58px] flex-col items-center gap-1 rounded-kerf-md py-2 transition duration-[140ms] active:scale-[.96] active:duration-[90ms] ${
                   active
                     ? "bg-kerf-active text-kerf-fg"
                     : "text-kerf-muted hover:bg-kerf-hover hover:text-kerf-fg"
@@ -186,6 +199,23 @@ export default function DevShell({ title, eyebrow, actions, status, children }: 
                   : "未锚定模型"}
               </span>
             </span>
+            {jobLabel ? (
+              <span
+                title="这一盘的切片结果（工作台共享，切页不丢）"
+                className="hidden max-w-[220px] items-center gap-1.5 rounded-full border border-kerf-line bg-kerf-card px-2.5 py-1 text-[10px] xl:flex"
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    jobTone === "accent"
+                      ? "bg-kerf-accent"
+                      : jobTone === "danger"
+                        ? "bg-kerf-danger"
+                        : "bg-kerf-faint"
+                  }`}
+                />
+                <span className="kerf-mono truncate text-kerf-muted">{jobLabel}</span>
+              </span>
+            ) : null}
           </div>
           <div className="kerf-no-scrollbar ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5 overflow-x-auto">
             <PartTools />

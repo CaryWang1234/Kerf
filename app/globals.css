@@ -14,6 +14,8 @@
   --kerf-line-strong: #ffffff;
   --kerf-accent: #ffffff;
   --kerf-accent-fg: #000000;
+  /* 悬停时朝墨色走一步；不要用整块 opacity，那会把文字一起冲淡 */
+  --kerf-accent-hover: #e6e6e6;
   --kerf-accent-soft: rgba(255, 255, 255, 0.08);
   --kerf-danger: #ff6b6b;
   --kerf-ok: #7ee2a8;
@@ -26,6 +28,11 @@
   --kerf-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
   --kerf-pop: 0 32px 90px -24px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.05);
   --kerf-overlay: rgba(0, 0, 0, 0.62);
+  /* 动效：悬停进 140ms / 出 200ms / 按下 90ms，全站一条缓动 */
+  --m-in: 140ms;
+  --m-out: 200ms;
+  --m-press: 90ms;
+  --m-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 html[data-theme="light"] {
@@ -41,6 +48,7 @@ html[data-theme="light"] {
   --kerf-line-strong: #262626;
   --kerf-accent: #262626;
   --kerf-accent-fg: #ffffff;
+  --kerf-accent-hover: #111111;
   --kerf-accent-soft: rgba(38, 38, 38, 0.06);
   --kerf-danger: #b91c1c;
   --kerf-ok: #15803d;
@@ -68,6 +76,7 @@ html[data-theme="light"] {
   --color-kerf-line-strong: var(--kerf-line-strong);
   --color-kerf-accent: var(--kerf-accent);
   --color-kerf-accent-fg: var(--kerf-accent-fg);
+  --color-kerf-accent-hover: var(--kerf-accent-hover);
   --color-kerf-accent-soft: var(--kerf-accent-soft);
   --color-kerf-danger: var(--kerf-danger);
   --color-kerf-ok: var(--kerf-ok);
@@ -76,14 +85,14 @@ html[data-theme="light"] {
   --color-kerf-hover: var(--kerf-hover);
   --color-kerf-active: var(--kerf-active);
   --color-kerf-elevated: var(--kerf-elevated);
-  --radius-kerf-xs: 6px;
-  --radius-kerf-sm: 8px;
-  --radius-kerf: 12px;
-  --radius-kerf-md: 14px;
-  --radius-kerf-lg: 16px;
-  --radius-kerf-xl: 20px;
-  --radius-kerf-2xl: 24px;
-  --radius-kerf-3xl: 28px;
+  --radius-kerf-xs: 4px;
+  --radius-kerf-sm: 6px;
+  --radius-kerf: 8px;
+  --radius-kerf-md: 10px;
+  --radius-kerf-lg: 12px;
+  --radius-kerf-xl: 14px;
+  --radius-kerf-2xl: 16px;
+  --radius-kerf-3xl: 18px;
 }
 
 html,
@@ -112,6 +121,18 @@ body {
 :focus-visible {
   outline: 2px solid var(--kerf-accent);
   outline-offset: 2px;
+}
+
+/* 降低动态偏好：hover/按下不再位移，其余过渡压到瞬时 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 ::-webkit-scrollbar {

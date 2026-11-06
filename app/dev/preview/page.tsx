@@ -341,7 +341,7 @@ export default function PreviewPage() {
         </div>
 
         <div className="mt-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 rounded-kerf-lg border border-kerf-line bg-kerf-card px-3.5 py-2.5">
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-kerf-muted">
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-kerf-muted transition-colors duration-[140ms] hover:text-kerf-fg">
             <input
               type="checkbox"
               checked={seatOnImport}
@@ -350,7 +350,7 @@ export default function PreviewPage() {
             />
             导入时垫底到 Z=0
           </label>
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-kerf-muted">
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-kerf-muted transition-colors duration-[140ms] hover:text-kerf-fg">
             <input
               type="checkbox"
               checked={simplifyOnImport}
