@@ -398,6 +398,91 @@ export function scaleAssemblyPart(
   return AssemblySchema.parse(next);
 }
 
+export type RotateAxis = "x" | "y" | "z";
+
+/** 直角倍数时把 cos/sin 吸附到 {-1,0,1}，避免 90° 旋转留下 1e-16 级漂移 */
+function snapTrig(value: number): number {
+  if (Math.abs(value) < 1e-12) return 0;
+  if (Math.abs(value - 1) < 1e-12) return 1;
+  if (Math.abs(value + 1) < 1e-12) return -1;
+  return value;
+}
+
+/**
+ * 绕零件自身包围盒中心旋转（烘焙进顶点），用于打印朝向/翻面。
+ *
+ * DECISION: 与 scale/seat 同一理由——instance.transform 会让 boundsMm 与体积说谎。
+ * 绕自身中心旋转保持零件位置不漂移；旋转是刚体变换（det=+1），不改变绕向与体积，
+ * 法线无需重排。旋转后通常需再垫底，交由用户显式触发。
+ */
+export function rotateAssemblyPart(
+  assembly: Assembly,
+  partId: string,
+  axis: RotateAxis,
+  degrees: number,
+): Assembly {
+  if (!Number.isFinite(degrees)) {
+    throw new Error(`旋转角度必须是有限数：${degrees}`);
+  }
+  const target = assembly.parts.find((part) => part.id === partId);
+  if (!target) {
+    throw new Error(`装配里没有这个零件：${partId}`);
+  }
+  const rad = (degrees * Math.PI) / 180;
+  const c = snapTrig(Math.cos(rad));
+  const s = snapTrig(Math.sin(rad));
+  const { minMm, maxMm } = target.canonicalMesh.boundsMm;
+  const cx = (minMm[0] + maxMm[0]) / 2;
+  const cy = (minMm[1] + maxMm[1]) / 2;
+  const cz = (minMm[2] + maxMm[2]) / 2;
+
+  const source = target.canonicalMesh.positions;
+  const positions = new Float32Array(source.length);
+  for (let i = 0; i < source.length; i += 3) {
+    const x = source[i] - cx;
+    const y = source[i + 1] - cy;
+    const z = source[i + 2] - cz;
+    let rx = x;
+    let ry = y;
+    let rz = z;
+    if (axis === "x") {
+      ry = c * y - s * z;
+      rz = s * y + c * z;
+    } else if (axis === "y") {
+      rx = c * x + s * z;
+      rz = -s * x + c * z;
+    } else {
+      rx = c * x - s * y;
+      ry = s * x + c * y;
+    }
+    positions[i] = normalizeZero(rx + cx);
+    positions[i + 1] = normalizeZero(ry + cy);
+    positions[i + 2] = normalizeZero(rz + cz);
+  }
+  const mesh: RawMesh = { positions, indices: target.canonicalMesh.indices };
+  const next: Assembly = {
+    ...assembly,
+    parts: assembly.parts.map((part) =>
+      part.id === partId
+        ? {
+            ...part,
+            canonicalMesh: {
+              ...part.canonicalMesh,
+              positions,
+              boundsMm: computeBoundsMm(mesh),
+            },
+            volumeCm3: computeVolumeCm3(mesh),
+            provenance: {
+              ...part.provenance,
+              lineage: [...part.provenance.lineage, `rotate:${axis}:${+degrees.toFixed(3)}`],
+            },
+          }
+        : part,
+    ),
+  };
+  return AssemblySchema.parse(next);
+}
+
 /** 零件三个轴向的尺寸（mm），由 boundsMm 派生 */
 export function partSizeMm(part: Part): [number, number, number] {
   const { minMm, maxMm } = part.canonicalMesh.boundsMm;

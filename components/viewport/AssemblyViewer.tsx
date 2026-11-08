@@ -80,7 +80,7 @@ export default function AssemblyViewer({
   return (
     <Canvas
       dpr={[1, 2]}
-      camera={{ position: [BED_CENTER_MM, -260, 210], fov: 42, near: 1, far: 5000 }}
+      camera={{ position: [BED_CENTER_MM, -305, 245], fov: 42, near: 1, far: 5000 }}
       gl={{ antialias: true }}
       style={{ width: "100%", height: "100%" }}
       onCreated={({ camera }) => {

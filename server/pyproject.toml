@@ -10,6 +10,7 @@ dependencies = [
   "pydantic>=2.9",
   "trimesh>=4.4",
   "manifold3d>=3.0",
+  "networkx>=3.0",
   "numpy>=2.0",
   "httpx>=0.27",
   "websockets>=13.0",

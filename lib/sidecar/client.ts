@@ -8,6 +8,7 @@ import type {
   SidecarHealth,
   SidecarParamDef,
   SidecarRenderResult,
+  SidecarRepairResult,
 } from "./types";
 
 // 桌面安装包构建时注入空字符串，让所有请求走同源（FastAPI 同时托管前端与 API）；开发态回落到 8765。
@@ -96,6 +97,24 @@ export function renderModel(input: {
       with_images: input.withImages ?? false,
     }),
   });
+}
+
+export function repairMesh(input: {
+  positions: ArrayLike<number>;
+  indices: ArrayLike<number>;
+}): Promise<SidecarRepairResult> {
+  return request<SidecarRepairResult>("/api/repair", {
+    method: "POST",
+    body: JSON.stringify({
+      positions: Array.from(input.positions),
+      indices: Array.from(input.indices),
+    }),
+  });
+}
+
+/** G-code 下载直链（切片输出目录内，服务端防穿越） */
+export function gcodeDownloadUrl(filename: string): string {
+  return `${SIDECAR_URL}/api/gcode/${encodeURIComponent(filename)}`;
 }
 
 export function searchModels(input: {

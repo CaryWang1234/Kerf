@@ -260,6 +260,15 @@ def main() -> int:
             if step3:
                 gcode_path = data_dir / "gcode" / step3.group(1)
                 check("K9 gcode 文件真实存在", gcode_path.is_file(), str(gcode_path))
+                # P0：产物要拿得走——下载直链可达且字节数与落盘文件一致
+                href = page.locator("a", has_text="下载 G-code").first.get_attribute("href")
+                downloaded = b""
+                if href:
+                    with urllib.request.urlopen(href, timeout=30) as r:
+                        downloaded = r.read()
+                check("K9b G-code 下载直链可达且与落盘一致",
+                      bool(href) and len(downloaded) == gcode_path.stat().st_size,
+                      f"href={href} bytes={len(downloaded)}")
                 header: dict[str, str] = {}
                 with gcode_path.open("r", encoding="utf-8", errors="ignore") as fh:
                     for i, line in enumerate(fh):

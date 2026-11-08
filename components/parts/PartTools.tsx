@@ -2,12 +2,24 @@
 
 import { useMemo, useState } from "react";
 import {
+  computeBoundsMm,
+  computeVolumeCm3,
   partBottomZMm,
   partSizeMm,
+  rotateAssemblyPart,
   scaleAssemblyPart,
   seatPartOnBed,
+  type RotateAxis,
 } from "@/lib/importers/common";
-import { setWorkbenchAssembly, useWorkbench } from "@/lib/workbench";
+import { downloadAssemblyStl } from "@/lib/export/stl";
+import { repairMesh } from "@/lib/sidecar/client";
+import { reportToPrintability } from "@/lib/sidecar/report";
+import {
+  applyWorkbenchEdit,
+  getUndoDepth,
+  undoWorkbenchEdit,
+  useWorkbench,
+} from "@/lib/workbench";
 
 const QUICK_FACTORS = [0.1, 10, 100] as const;
 /** 底部已经贴上床面的容差：float32 平移后仍可能有 1e-7 级的残差 */
@@ -28,6 +40,8 @@ export default function PartTools() {
   const [pickedPartId, setPickedPartId] = useState<string | null>(null);
   const [targetMm, setTargetMm] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [repairing, setRepairing] = useState(false);
+  const [repairNote, setRepairNote] = useState<string | null>(null);
 
   const part = useMemo(() => {
     if (!assembly) return null;
@@ -50,8 +64,8 @@ export default function PartTools() {
       return;
     }
     try {
-      // 缩放不改来源：origin 保持 import/model，只换装配内容
-      setWorkbenchAssembly(scaleAssemblyPart(assembly, part.id, nextFactor), workbench.origin);
+      // 缩放不改来源：origin 保持 import/model，只换装配内容；走可撤销编辑入口
+      applyWorkbenchEdit(scaleAssemblyPart(assembly, part.id, nextFactor), workbench.origin);
       setError(null);
       setTargetMm("");
       setOpen(false);
@@ -63,10 +77,86 @@ export default function PartTools() {
   function seatOnBed() {
     if (!assembly || !part) return;
     try {
-      setWorkbenchAssembly(seatPartOnBed(assembly, part.id), workbench.origin);
+      applyWorkbenchEdit(seatPartOnBed(assembly, part.id), workbench.origin);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "垫底失败");
+    }
+  }
+
+  function rotate(axis: RotateAxis, degrees: number) {
+    if (!assembly || !part) return;
+    try {
+      applyWorkbenchEdit(rotateAssemblyPart(assembly, part.id, axis, degrees), workbench.origin);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "旋转失败");
+    }
+  }
+
+  function undo() {
+    if (undoWorkbenchEdit()) {
+      setError(null);
+      setRepairNote(null);
+    }
+  }
+
+  async function repair() {
+    if (!assembly || !part || repairing) return;
+    setRepairing(true);
+    setError(null);
+    setRepairNote(null);
+    try {
+      const result = await repairMesh({
+        positions: part.canonicalMesh.positions,
+        indices: part.canonicalMesh.indices,
+      });
+      if (!result.ok || !result.positions || !result.indices || !result.after) {
+        setError(result.error ?? "修复失败");
+        return;
+      }
+      const after = result.after;
+      const mesh = {
+        positions: Float32Array.from(result.positions),
+        indices: Uint32Array.from(result.indices),
+      };
+      const next = {
+        ...assembly,
+        parts: assembly.parts.map((candidate) =>
+          candidate.id === part.id
+            ? {
+                ...candidate,
+                canonicalMesh: {
+                  ...candidate.canonicalMesh,
+                  positions: mesh.positions,
+                  indices: mesh.indices,
+                  triangleCount: mesh.indices.length / 3,
+                  boundsMm: computeBoundsMm(mesh),
+                },
+                volumeCm3: computeVolumeCm3(mesh),
+                printability: reportToPrintability(after),
+                provenance: {
+                  ...candidate.provenance,
+                  lineage: [
+                    ...candidate.provenance.lineage,
+                    `repair:${result.originalTriangleCount ?? 0}:${result.triangleCount ?? 0}`,
+                  ],
+                },
+              }
+            : candidate,
+        ),
+      };
+      applyWorkbenchEdit(next, workbench.origin);
+      const fixed = result.before && !result.before.watertight && result.after.watertight;
+      setRepairNote(
+        `修复完成：${(result.originalTriangleCount ?? 0).toLocaleString()} → ${(result.triangleCount ?? 0).toLocaleString()} 面${
+          fixed ? "，已补洞并统一法线" : result.after.watertight ? "，网格水密" : "，仍有开放边"
+        }`,
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "修复失败");
+    } finally {
+      setRepairing(false);
     }
   }
 
@@ -168,12 +258,65 @@ export default function PartTools() {
             ))}
           </div>
 
+          <div className="mt-2.5 flex items-center gap-1.5">
+            <span className="kerf-mono text-[9px] tracking-[0.16em] text-kerf-faint">朝向</span>
+            {(["x", "y", "z"] as const).map((axis) => (
+              <button
+                key={axis}
+                type="button"
+                onClick={() => rotate(axis, 90)}
+                title={`绕 ${axis.toUpperCase()} 轴旋转 90°`}
+                className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms]"
+              >
+                {axis.toUpperCase()}90
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => rotate("x", 180)}
+              title="绕 X 轴翻面 180°"
+              className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms]"
+            >
+              翻面
+            </button>
+          </div>
+
+          <div className="mt-2.5 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={undo}
+              disabled={getUndoDepth() === 0}
+              className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms] disabled:opacity-35 disabled:hover:bg-transparent"
+            >
+              撤销{getUndoDepth() > 0 ? ` (${getUndoDepth()})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadAssemblyStl(assembly)}
+              className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms]"
+            >
+              导出 STL
+            </button>
+            <button
+              type="button"
+              onClick={() => void repair()}
+              disabled={repairing}
+              className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms] disabled:opacity-35"
+            >
+              {repairing ? "修复中…" : "修复网格"}
+            </button>
+          </div>
+
+          {repairNote ? (
+            <p className="kerf-mono mt-2.5 text-[10px] leading-4 text-kerf-fg">{repairNote}</p>
+          ) : null}
+
           {error ? (
             <p className="kerf-mono mt-2.5 text-[10px] leading-4 text-kerf-danger">{error}</p>
           ) : null}
 
           <p className="mt-2.5 text-[10px] leading-5 text-kerf-faint">
-            以世界原点为锚，缩放与垫底都直接烘进顶点：尺寸标签、体积与切片会一起变，且不可撤销。
+            缩放、垫底、旋转、修复都烘进顶点并记入 lineage，尺寸/体积/切片一起变；可用「撤销」回退最近 20 步。
           </p>
         </div>
       ) : null}

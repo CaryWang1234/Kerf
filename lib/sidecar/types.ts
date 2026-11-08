@@ -24,6 +24,18 @@ export interface SidecarReport {
   issues: string[];
 }
 
+export interface SidecarRepairResult {
+  ok: boolean;
+  error?: string;
+  hint?: string;
+  positions?: number[];
+  indices?: number[];
+  originalTriangleCount?: number;
+  triangleCount?: number;
+  before?: SidecarReport;
+  after?: SidecarReport;
+}
+
 export interface RenderSuccess {
   ok: true;
   kernel: "scad";

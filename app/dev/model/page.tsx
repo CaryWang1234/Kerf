@@ -83,6 +83,7 @@ export default function ModelPage() {
   const renderSequence = useRef(0);
   const debounceTimer = useRef<number | null>(null);
   const restoredFor = useRef<string | null>(null);
+  const exampleRequested = useRef(false);
 
   const doRender = useCallback(
     async (nextSource: string, nextValues: Record<string, number>, nextName: string) => {
@@ -90,7 +91,7 @@ export default function ModelPage() {
       setPhase("rendering");
       try {
         const result = await renderModel({ source: nextSource, params: nextValues });
-        if (sequence !== renderSequence.current) return;
+        if (sequence !== renderSequence.current) return false;
         if (!result.ok) {
           setError({
             stage: result.stage,
@@ -99,7 +100,7 @@ export default function ModelPage() {
             stderrTail: result.stderrTail,
           });
           setPhase("error");
-          return;
+          return false;
         }
 
         const mesh = {
@@ -127,12 +128,14 @@ export default function ModelPage() {
         setDurationMs(result.durationMs);
         setError(null);
         setPhase("ready");
+        return true;
       } catch (cause) {
-        if (sequence !== renderSequence.current) return;
+        if (sequence !== renderSequence.current) return false;
         const message = cause instanceof Error ? cause.message : "渲染失败";
         const hint = cause instanceof SidecarError ? cause.hint : "";
         setError({ stage: "sidecar", error: message, hint, stderrTail: "" });
         setPhase("offline");
+        return false;
       }
     },
     [],
@@ -173,7 +176,7 @@ export default function ModelPage() {
     setParams([]);
     setValues({});
     setPhase("ready");
-    setNotice("当前零件来自导入，几何只读。要用代码建模，点「用示例开始」。");
+    setNotice("当前零件来自导入，几何只读；改尺寸请回第 1 步用零件工具。");
   }, [doRender]);
 
   const startExample = useCallback(async () => {
@@ -188,7 +191,8 @@ export default function ModelPage() {
       setSource(model.source);
       setParams(definitions);
       setValues(initialValues);
-      await doRender(model.source, initialValues, model.name);
+      const ok = await doRender(model.source, initialValues, model.name);
+      if (ok) setNotice("示例已加载：右侧参数可以直接改，改完自动重渲染。");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "无法加载示例模型";
       const hint = cause instanceof SidecarError ? cause.hint : "";
@@ -205,6 +209,22 @@ export default function ModelPage() {
       if (debounceTimer.current) window.clearTimeout(debounceTimer.current);
     };
   }, [hydrated, projectId, restoreFromStore]);
+
+  // 从其它页的「用示例走一遍」进来：URL 带 example=1，水合确认项目为空后自动开始
+  useEffect(() => {
+    if (!hydrated || assembly || exampleRequested.current) return;
+    if (new URLSearchParams(window.location.search).get("example") !== "1") return;
+    exampleRequested.current = true;
+    window.history.replaceState(null, "", window.location.pathname);
+    void startExample();
+  }, [assembly, hydrated, startExample]);
+
+  // 提示只负责“刚发生的事”，二十秒后收走；左栏会一直保留当前零件的状态
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 20000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
     let cancelled = false;
@@ -437,17 +457,33 @@ export default function ModelPage() {
       }
       status={status}
     >
+      {hydrated && phase === "empty" ? (
+        <EmptyProjectState onExample={() => void startExample()} />
+      ) : (
       <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 lg:p-5 xl:grid xl:grid-cols-[minmax(320px,38%)_minmax(0,1fr)_300px] xl:overflow-hidden">
         <div className="flex flex-col gap-3 xl:contents">
           <section className="flex h-[240px] min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card xl:h-auto">
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-kerf-line px-3.5">
-              <span className="kerf-mono truncate text-[11px] text-kerf-fg">{modelName}</span>
-              <span className="kerf-mono rounded-full border border-kerf-line px-2 py-0.5 text-[9px] tracking-[0.14em] text-kerf-faint">
-                OPENSCAD
+              <span className="kerf-mono truncate text-[11px] text-kerf-fg">
+                {source ? modelName : "无源码"}
               </span>
+              {source ? (
+                <span className="kerf-mono rounded-full border border-kerf-line px-2 py-0.5 text-[9px] tracking-[0.14em] text-kerf-faint">
+                  OPENSCAD
+                </span>
+              ) : null}
             </div>
             <div className="min-h-0 flex-1">
-              <ScadEditor value={source} onChange={handleSourceChange} />
+              {source ? (
+                <ScadEditor value={source} onChange={handleSourceChange} />
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+                  <p className="text-[12px] text-kerf-muted">这个零件来自导入，没有 OpenSCAD 源码。</p>
+                  <p className="kerf-mono text-[10px] leading-5 text-kerf-faint">
+                    改尺寸用第 1 步的零件工具；想用代码建模，可以从示例开始。
+                  </p>
+                </div>
+              )}
             </div>
           </section>
 
@@ -463,8 +499,6 @@ export default function ModelPage() {
                 exploded={explode}
                 bomNumbers={bomNumbers}
               />
-            ) : phase === "empty" ? (
-              <EmptyProjectState onExample={() => void startExample()} />
             ) : (
               <ViewerState phase={phase} onRetry={() => void startExample()} />
             )}
@@ -548,6 +582,7 @@ export default function ModelPage() {
           </div>
         </aside>
       </div>
+      )}
 
       <ModelSearch
         open={searchOpen}
@@ -610,19 +645,23 @@ function ReportRow({ label, value, bad = false }: { label: string; value: string
 
 function EmptyProjectState({ onExample }: { onExample: () => void }) {
   return (
-    <div className="flex h-full items-center justify-center p-6">
-      <div className="max-w-[380px] text-center">
+    <div className="flex h-full min-h-0 items-center justify-center p-3 lg:p-5">
+      <div className="w-full max-w-[540px] rounded-kerf-2xl border border-kerf-line bg-kerf-card px-8 py-10 text-center">
         <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">第 2 步 · 建模 / 检查</p>
-        <p className="mt-1.5 text-[18px] font-semibold text-kerf-fg">这个项目还没有零件</p>
-        <p className="mt-2 text-[12px] leading-5 text-kerf-muted">
-          从第 1 步导入网格，或者用一个参数化示例开始。
+        <p className="mt-2 text-[22px] font-semibold tracking-tight text-kerf-fg">这个项目还没有零件</p>
+        <p className="mx-auto mt-2.5 max-w-[420px] text-[12.5px] leading-6 text-kerf-muted">
+          导入一个现成网格，或从一个参数化示例开始。有了零件，这里会给出尺寸、壁厚和悬空面，
+          确认没问题就交给第 3 步切片。
         </p>
-        <div className="mt-4 flex justify-center gap-2">
+        <div className="mt-6 flex justify-center gap-2">
           <ToolLink href="/dev/preview">去导入</ToolLink>
           <ToolButton variant="primary" onClick={onExample}>
             用示例开始
           </ToolButton>
         </div>
+        <p className="kerf-mono mt-4 text-[10px] leading-5 text-kerf-faint">
+          示例是一个手机支架：改右侧参数会自动重渲染，不用写代码。
+        </p>
       </div>
     </div>
   );

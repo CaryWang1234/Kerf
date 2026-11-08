@@ -49,6 +49,8 @@ hiddenimports = [
     "_cffi_backend",
 ]
 hiddenimports += collect_submodules("uvicorn")
+# trimesh.repair.fill_holes 惰性导入 networkx，静态分析追不到，需显式收集
+hiddenimports += _safe(collect_submodules, "networkx")
 
 datas = [
     (str(ROOT / "out"), "web"),

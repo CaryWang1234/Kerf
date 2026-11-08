@@ -263,11 +263,40 @@ def main() -> int:
                   f"{mesh_before} vs {mesh_after}")
             page.screenshot(path=str(shot_dir / "tools_scaled.png"))
 
+            # --- P0：撤销 / 旋转 / 导出 / 修复 ---
+            # 应用缩放后工具条自动收起，先重新展开
+            page.locator("details > summary", has_text="零件").click()
+            page.locator("details button", has_text="撤销").click()
+            page.wait_for_timeout(300)
+            check("P0 撤销回退缩放（BBOX 回 10³）",
+                  bbox_of(page) == ("10.0", "10.0", "10.0"), str(bbox_of(page)))
+            page.locator("details button", has_text=re.compile(r"^×10$")).click()
+            page.wait_for_timeout(300)
+            check("P0 撤销后可再编辑（×10 回 100³）",
+                  bbox_of(page) == ("100.0", "100.0", "100.0"), str(bbox_of(page)))
+            # 立方对称：旋转/翻面只验证不报错、尺寸不变、路径走得通
+            page.locator("details > summary", has_text="零件").click()
+            page.locator("details button", has_text="X90").click()
+            page.locator("details button", has_text="翻面").click()
+            page.wait_for_timeout(300)
+            check("P0 旋转/翻面不报错且立方尺寸不变",
+                  bbox_of(page) == ("100.0", "100.0", "100.0"), str(bbox_of(page)))
+            with page.expect_download(timeout=15_000) as download_info:
+                page.locator("details button", has_text="导出 STL").click()
+            check("P0 导出 STL 触发 .stl 下载",
+                  download_info.value.suggested_filename.endswith(".stl"),
+                  download_info.value.suggested_filename)
+            page.locator("details button", has_text="修复网格").click()
+            page.wait_for_selector("text=修复完成", timeout=30_000)
+            check("P0 修复网格给出可见结果", True)
+
             # --- A：切到建模不得冲掉导入件 ---
             page.locator("aside ol a[href='/dev/model']").click()
             page.wait_for_selector("text=MODEL", timeout=30_000)
             # 新流程不再自动灌示例源码：导入件在建模页是只读几何，编辑器留空
             page.wait_for_selector("text=当前零件来自导入", timeout=30_000)
+            # 提示会自动收走，所以在等「偷偷渲染」落地之前先取证
+            notice_seen = page.locator("text=当前零件来自导入").count() >= 1
             status = wait_for_settle(page)
             rail = rail_text(page)
             check("建模页没有偷偷渲染（MESH 仍是 —）",
@@ -275,8 +304,7 @@ def main() -> int:
                   status.replace("\n", " ")[:120])
             check("当前零件仍是导入件（步骤 1 显示导入文件名）",
                   "cube-10mm" in rail, rail.replace("\n", " ")[:120])
-            check("给了「渲染会替换导入件」提示",
-                  page.locator("text=当前零件来自导入").count() >= 1)
+            check("给了「渲染会替换导入件」提示", notice_seen)
 
             # 重挂建模页走的是同一条项目恢复路径，同样不许改朝换代
             page.locator("aside ol a[href='/dev/print']").click()

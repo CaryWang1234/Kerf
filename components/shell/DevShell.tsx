@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import AiPanel from "@/components/ai/AiPanel";
 import { KerfMark } from "@/components/brand/KerfMark";
 import { IconChat, IconCube, IconImport, IconPrint } from "@/components/shell/icons";
@@ -38,9 +38,9 @@ export interface DevShellProps {
 }
 
 const STEPS = [
-  { href: "/dev/preview", label: "导入", icon: IconImport },
-  { href: "/dev/model", label: "建模", icon: IconCube },
-  { href: "/dev/print", label: "打印", icon: IconPrint },
+  { href: "/dev/preview", label: "导入", icon: IconImport, hint: "把 STL / OBJ / PLY / GLB 带进项目" },
+  { href: "/dev/model", label: "建模", icon: IconCube, hint: "改参数或写 OpenSCAD，检查尺寸与壁厚" },
+  { href: "/dev/print", label: "打印", icon: IconPrint, hint: "摆上热床、切片，得到 G-code 与采购清单" },
 ] as const;
 
 const BUTTON_BASE =
@@ -73,6 +73,9 @@ export default function DevShell({ title, actions, status, children }: DevShellP
   const workbench = useWorkbench();
   const aiOpen = useAiPanelOpen();
   const [sidecarVersion, setSidecarVersion] = useState<string | null>(null);
+  const [sidecarState, setSidecarState] = useState<"loading" | "ready" | "offline">("loading");
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void hydrateWorkbench();
@@ -85,9 +88,14 @@ export default function DevShell({ title, actions, status, children }: DevShellP
     let cancelled = false;
     getHealth()
       .then((health) => {
-        if (!cancelled) setSidecarVersion(health.version ?? null);
+        if (!cancelled) {
+          setSidecarVersion(health.version ?? null);
+          setSidecarState("ready");
+        }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setSidecarState("offline");
+      });
     return () => {
       cancelled = true;
     };
@@ -104,6 +112,23 @@ export default function DevShell({ title, actions, status, children }: DevShellP
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // 使用说明：点外面或 Esc 收起
+  useEffect(() => {
+    if (!helpOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!helpRef.current?.contains(event.target as Node)) setHelpOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHelpOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [helpOpen]);
+
   const { assembly, origin, scad, job, project } = workbench;
   const fingerprint = assembly ? assemblyFingerprint(assembly) : null;
   const jobFresh = Boolean(job && fingerprint && job.fingerprint === fingerprint);
@@ -114,20 +139,20 @@ export default function DevShell({ title, actions, status, children }: DevShellP
   const steps = [
     {
       ...STEPS[0],
-      detail: assembly ? assembly.name : "等待零件",
+      detail: assembly ? assembly.name : "选文件或用示例",
       done: Boolean(assembly),
       blocked: false,
     },
     {
       ...STEPS[1],
-      detail: scad ? scad.modelName : assembly ? "导入件 · 只读几何" : "等待零件",
+      detail: scad ? scad.modelName : assembly ? "导入件 · 只读几何" : "先完成第 1 步",
       done: Boolean(scad),
       blocked: !assembly,
     },
     {
       ...STEPS[2],
       detail: !assembly
-        ? "等待零件"
+        ? "先完成第 1 步"
         : slice
           ? jobFresh
             ? slice.ok
@@ -216,6 +241,7 @@ export default function DevShell({ title, actions, status, children }: DevShellP
               <li key={step.href}>
                 <Link
                   href={step.href}
+                  title={step.hint}
                   aria-current={active ? "page" : undefined}
                   className={`flex items-start gap-2.5 rounded-kerf-md px-2.5 py-2 transition duration-[140ms] active:scale-[.99] active:duration-[90ms] ${
                     active ? "bg-kerf-active" : "hover:bg-kerf-hover"
@@ -301,6 +327,25 @@ export default function DevShell({ title, actions, status, children }: DevShellP
             <PartTools />
             {actions}
           </div>
+          <div ref={helpRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setHelpOpen((value) => !value)}
+              aria-label="使用说明"
+              aria-expanded={helpOpen}
+              title="使用说明"
+              className={`flex h-8 w-8 items-center justify-center rounded-full border text-[12px] transition duration-[140ms] active:scale-[.96] active:duration-[90ms] ${
+                helpOpen
+                  ? "border-kerf-line-strong bg-kerf-hover text-kerf-fg"
+                  : "border-kerf-line text-kerf-muted hover:bg-kerf-hover hover:text-kerf-fg"
+              }`}
+            >
+              ?
+            </button>
+            {helpOpen ? (
+              <HelpPanel hasPart={Boolean(assembly)} onClose={() => setHelpOpen(false)} />
+            ) : null}
+          </div>
         </header>
 
         <main className="min-h-0 flex-1">{children}</main>
@@ -323,10 +368,12 @@ export default function DevShell({ title, actions, status, children }: DevShellP
             </span>
           ))}
           <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-kerf-faint lg:flex">
-            {sidecarVersion ? (
+            {sidecarState === "offline" ? (
+              <span className="text-kerf-danger">SIDECAR OFFLINE</span>
+            ) : sidecarVersion ? (
               <span title="sidecar 版本（server/app_version.py）">v{sidecarVersion}</span>
             ) : (
-              <span className="text-kerf-danger">SIDECAR OFFLINE</span>
+              <span title="正在连接 sidecar">SIDECAR …</span>
             )}
             <span>·</span>
             <span>Ctrl+I AI</span>
@@ -337,6 +384,42 @@ export default function DevShell({ title, actions, status, children }: DevShellP
       </div>
 
       {aiOpen ? <AiPanel onClose={closeAiPanel} /> : null}
+    </div>
+  );
+}
+
+function HelpPanel({ hasPart, onClose }: { hasPart: boolean; onClose: () => void }) {
+  const rows = [
+    ["01", "导入", "拖入 STL / OBJ / PLY / GLB，或用示例。"],
+    ["02", "建模 / 检查", "改参数或写 OpenSCAD，看尺寸、壁厚和悬空面。"],
+    ["03", "打印", "摆上热床、切片，得到 G-code；采购清单一并导出。"],
+  ];
+  return (
+    <div className="absolute right-0 top-full z-50 mt-2 w-[320px] rounded-kerf-lg border border-kerf-line bg-kerf-card p-4 shadow-2xl shadow-black/30">
+      <p className="text-[12px] font-medium text-kerf-fg">从零件到可打印的文件</p>
+      <ol className="mt-3 space-y-3">
+        {rows.map(([index, label, text]) => (
+          <li key={index} className="flex gap-2.5">
+            <span className="kerf-mono mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-kerf-line text-[9px] text-kerf-faint">
+              {index}
+            </span>
+            <span className="min-w-0 text-[11px] leading-5">
+              <span className="text-kerf-fg">{label}</span>
+              <span className="text-kerf-muted"> — {text}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p className="mt-3 text-[10px] leading-4 text-kerf-faint">项目自动保存在本机；左栏随时显示下一步。</p>
+      <div className="mt-3 border-t border-kerf-line/70 pt-3">
+        <Link
+          href={hasPart ? "/dev/preview" : "/dev/model?example=1"}
+          onClick={onClose}
+          className="kerf-mono text-[10px] text-kerf-fg underline decoration-kerf-faint underline-offset-2 transition hover:decoration-kerf-fg"
+        >
+          {hasPart ? "导入另一个零件 →" : "用示例走一遍 →"}
+        </Link>
+      </div>
     </div>
   );
 }

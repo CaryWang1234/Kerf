@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type DragEvent } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
 import ModelSearch from "@/components/search/ModelSearch";
-import DevShell, { ToolButton, type DevStatusItem } from "@/components/shell/DevShell";
+import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IconImport } from "@/components/shell/icons";
 import {
   ACCEPTED_EXTENSIONS,
@@ -258,7 +258,7 @@ export default function PreviewPage() {
             <AssemblyViewer assembly={assembly} enableControls />
           ) : (
             <div className="flex h-full items-center justify-center p-6">
-              <div className="w-full max-w-[460px] text-center">
+              <div className="w-full max-w-[500px] text-center">
                 <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-kerf-xl border border-kerf-line bg-kerf-alt/60 text-kerf-muted">
                   <IconImport className="h-5 w-5" />
                 </span>
@@ -266,10 +266,13 @@ export default function PreviewPage() {
                 <p className="mt-1.5 text-[22px] font-semibold tracking-tight text-kerf-fg">
                   把一个零件带进项目
                 </p>
-                <p className="mx-auto mt-2 max-w-[360px] text-[12.5px] leading-6 text-kerf-muted">
-                  拖到窗口任意位置，或选择文件。STL/OBJ/PLY/OFF 按 mm 原样导入，GLB 从米换算为 mm。
+                <p className="mx-auto mt-2 max-w-[400px] text-[12.5px] leading-6 text-kerf-muted">
+                  Kerf 把 3D 模型做成能打印的东西：检查尺寸 → 切片出 G-code → 整理采购清单。
                 </p>
-                <div className="mt-5 flex justify-center">
+                <p className="mx-auto mt-1 max-w-[400px] text-[11.5px] leading-5 text-kerf-faint">
+                  拖到窗口任意位置，或选择文件。STL/OBJ/PLY/OFF 按 mm 读取，GLB 从米换算。
+                </p>
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <ToolButton
                     variant="primary"
                     onClick={() => fileInputRef.current?.click()}
@@ -277,9 +280,10 @@ export default function PreviewPage() {
                   >
                     {busy ? "解析中…" : "选择文件"}
                   </ToolButton>
+                  <ToolLink href="/dev/model?example=1">没有模型？用示例走一遍</ToolLink>
                 </div>
                 <p className="kerf-mono mt-4 text-[10px] leading-5 text-kerf-faint">
-                  导入后，左栏的下一步会带你到「建模 / 检查」；也可以直接点第 3 步去排盘。
+                  示例是一个手机支架，参数可改，能走完整条流程。
                 </p>
               </div>
             </div>

@@ -144,9 +144,18 @@ def main() -> int:
             check("P2 项目已落盘（data/projects 有 json + index）",
                   len(project_files()) >= 2, str([f.name for f in project_files()]))
             check("P3 新项目不自动生成零件（脚注没有 TRI）", "TRI" not in footer(page), footer(page))
-            check("P4 步骤 1 等待零件 / 步骤 3 标缺零件",
-                  "等待零件" in rail(page) and "缺零件" in rail(page),
+            check("P4 步骤 1 提示选文件或示例 / 步骤 3 标缺零件",
+                  "选文件或用示例" in rail(page) and "缺零件" in rail(page),
                   rail(page).replace("\n", " ")[:140])
+
+            # 壳层使用说明：空状态之外还有一处随时可查的三步流程
+            page.get_by_role("button", name="使用说明").click()
+            page.wait_for_selector("text=从零件到可打印的文件", timeout=10_000)
+            check("P4b 使用说明列出三步产出",
+                  page.locator("text=摆上热床、切片").count() >= 1)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("text=从零件到可打印的文件", state="hidden", timeout=10_000)
+            check("P4c Esc 收起使用说明", True)
 
             # ② 导入：项目自动命名，步骤状态与下一步出现
             mark("import")
@@ -161,6 +170,13 @@ def main() -> int:
                   rail(page).replace("\n", " ")[:160])
             check("P7 下一步 CTA 指向建模 / 检查",
                   page.locator("aside a", has_text="下一步：建模 / 检查").count() == 1)
+
+            # 有零件后帮助面板不该再提供「用示例替换」，而是换零件入口
+            page.get_by_role("button", name="使用说明").click()
+            page.wait_for_selector("text=导入另一个零件", timeout=10_000)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("text=从零件到可打印的文件", state="hidden", timeout=10_000)
+            check("P7b 有零件时帮助切到导入入口", True)
             wait_saved(page)
 
             # ③ 整页刷新：项目、零件、名称都回来
@@ -191,7 +207,7 @@ def main() -> int:
                 timeout=60_000,
             )
             check("P13 新建项目回到空项目", "未命名项目" in chip(page), chip(page))
-            check("P14 新项目步骤 1 回到等待零件", "等待零件" in rail(page),
+            check("P14 新项目步骤 1 回到选文件或用示例", "选文件或用示例" in rail(page),
                   rail(page).replace("\n", " ")[:140])
 
             page.locator("aside ol a[href='/dev/model']").click()
@@ -199,6 +215,21 @@ def main() -> int:
             check("P15 空项目的建模页给两条真实入口",
                   page.locator("text=去导入").count() >= 1
                   and page.locator("text=用示例开始").count() >= 1)
+
+            # ⑤b 第 1 步的「没有模型？用示例走一遍」：跨页自动渲染，结束时摘掉参数
+            mark("example")
+            page.locator("aside ol a[href='/dev/preview']").click()
+            page.wait_for_selector("text=没有模型？用示例走一遍", timeout=60_000)
+            page.get_by_role("link", name="没有模型？用示例走一遍").click()
+            page.wait_for_function(
+                "() => /MESH\\s+\\d+ TRI/.test(document.body.innerText)",
+                timeout=240_000,
+            )
+            check("P15b 示例入口自动渲染出零件", "phone-holder" in rail(page),
+                  rail(page).replace("\n", " ")[:160])
+            check("P15c 示例入口摘掉 example 参数", "example=1" not in page.url, page.url)
+            check("P15d 示例进入后提示参数可改",
+                  page.locator("text=右侧参数可以直接改").count() >= 1)
 
             # ⑥ 从最近项目打开：零件回来
             mark("open-recent")

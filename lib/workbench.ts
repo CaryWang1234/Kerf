@@ -174,6 +174,7 @@ export function projectNameFromFile(fileName: string): string {
 
 function applyRecord(record: ProjectRecord): void {
   const data = decodeProjectRecord(record);
+  undoStack = [];
   snapshot = {
     ...snapshot,
     hydrated: true,
@@ -235,6 +236,7 @@ export function hydrateWorkbench(): Promise<void> {
 
 export function createWorkbenchProject(name = DEFAULT_PROJECT_NAME): string {
   const id = crypto.randomUUID();
+  undoStack = [];
   snapshot = {
     ...snapshot,
     hydrated: true,
@@ -292,6 +294,20 @@ export function setWorkbenchAssembly(
   assembly: Assembly | null,
   origin: WorkbenchOrigin | null = null,
 ): void {
+  // 整份替换（导入/渲染/换项目）不属于可撤销的几何编辑，清空撤销栈
+  undoStack = [];
+  commitAssembly(assembly, origin);
+}
+
+/* 撤销栈：只记录用户明示的几何编辑（缩放/垫底/旋转/修复），不记录导入与渲染 */
+let undoStack: Assembly[] = [];
+const UNDO_LIMIT = 20;
+
+export function getUndoDepth(): number {
+  return undoStack.length;
+}
+
+function commitAssembly(assembly: Assembly | null, origin: WorkbenchOrigin | null): void {
   const project = snapshot.project;
   const autoName =
     project && assembly && project.name === DEFAULT_PROJECT_NAME
@@ -305,6 +321,25 @@ export function setWorkbenchAssembly(
   };
   scheduleSave();
   emit();
+}
+
+/** 几何编辑入口：先压入旧装配再替换，供撤销回退 */
+export function applyWorkbenchEdit(
+  next: Assembly,
+  origin: WorkbenchOrigin | null = null,
+): void {
+  if (snapshot.assembly) {
+    undoStack.push(snapshot.assembly);
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  }
+  commitAssembly(next, origin ?? snapshot.origin);
+}
+
+export function undoWorkbenchEdit(): boolean {
+  const previous = undoStack.pop();
+  if (!previous) return false;
+  commitAssembly(previous, snapshot.origin);
+  return true;
 }
 
 export function setWorkbenchScad(scad: WorkbenchScad | null): void {

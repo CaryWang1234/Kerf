@@ -9,12 +9,14 @@ import projects
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ai.router import router as ai_router
 from app_version import APP_VERSION
+from geometry import repair
+from slicers.runner import gcode_output_dir
 from config import (
     EXAMPLES_DIR,
     IS_FROZEN,
@@ -106,6 +108,11 @@ class BomExportRequest(BaseModel):
 
 class ProjectSaveRequest(BaseModel):
     project: dict
+
+
+class RepairRequest(BaseModel):
+    positions: list[float]
+    indices: list[int]
 
 
 @app.get("/api/health")
@@ -325,6 +332,21 @@ def slice_plate(request: SliceRequest) -> dict:
             "bedMm": request.bedMm,
         },
     )
+
+
+@app.post("/api/repair")
+def repair_mesh(request: RepairRequest) -> dict:
+    return repair.repair_payload(request.positions, request.indices)
+
+
+@app.get("/api/gcode/{filename}")
+def download_gcode(filename: str) -> FileResponse:
+    directory = gcode_output_dir().resolve()
+    target = (directory / filename).resolve()
+    # 只允许下载切片输出目录内的文件，防路径穿越
+    if target.parent != directory or not target.is_file():
+        raise HTTPException(status_code=404, detail="G-code 不存在")
+    return FileResponse(target, filename=filename, media_type="application/octet-stream")
 
 
 if WEB_DIR.is_dir():

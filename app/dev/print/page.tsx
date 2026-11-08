@@ -15,7 +15,7 @@ import {
 } from "@/lib/printers/adapter";
 import { canPerform } from "@/lib/printers/state-machine";
 import type { PrinterKind, PrinterStatus } from "@/lib/printers/types";
-import { generateBom } from "@/lib/sidecar/client";
+import { generateBom, gcodeDownloadUrl } from "@/lib/sidecar/client";
 import { getSlicers, updateSlicerSettings } from "@/lib/slicers/client";
 import type {
   OverrideSpec,
@@ -432,32 +432,47 @@ export default function PrintPage() {
   );
 
   const slicerReady = Boolean(slicers?.settings.ready);
-  const status: DevStatusItem[] = [
-    { label: "BED", value: `${Math.round(bedMm)} × ${Math.round(bedMm)} MM` },
-    {
-      label: "SLICER",
-      value: slicers?.settings.engineLabel?.toUpperCase() || "…",
-      tone: slicerError ? "error" : "default",
-    },
-    { label: "SOURCE", value: origin ? ORIGIN_LABELS[origin] : "—" },
-    {
-      label: "JOB",
-      value: stale ? "过期" : slice?.ok ? "已切片" : plate?.ok ? "已排盘" : "—",
-      tone: stale ? "error" : "default",
-    },
-    { label: "PLATE", value: plate?.ok ? `${plate.count} PCS` : "—" },
-    {
-      label: "GCODE",
-      value: slice?.ok ? slice.filename : busy === "slice" ? "SLICING…" : "—",
-      tone: slice && !slice.ok ? "error" : "default",
-    },
-    { label: "BAMBU", value: printerSummary(printers.bambu), tone: printers.bambu.error ? "error" : "default" },
-    {
-      label: "MOONRAKER",
-      value: printerSummary(printers.moonraker),
-      tone: printers.moonraker.error ? "error" : "default",
-    },
-  ];
+  const status: DevStatusItem[] = !assembly
+    ? [
+        // 空项目不摆“打印机没就绪”这类红字：没有零件时它们本来就不该被期待
+        { label: "BED", value: `${Math.round(bedMm)} × ${Math.round(bedMm)} MM` },
+        {
+          label: "SLICER",
+          value: slicers?.settings.engineLabel?.toUpperCase() || "…",
+          tone: slicerError ? "error" : "default",
+        },
+        { label: "SOURCE", value: "—" },
+      ]
+    : [
+        { label: "BED", value: `${Math.round(bedMm)} × ${Math.round(bedMm)} MM` },
+        {
+          label: "SLICER",
+          value: slicers?.settings.engineLabel?.toUpperCase() || "…",
+          tone: slicerError ? "error" : "default",
+        },
+        { label: "SOURCE", value: origin ? ORIGIN_LABELS[origin] : "—" },
+        {
+          label: "JOB",
+          value: stale ? "过期" : slice?.ok ? "已切片" : plate?.ok ? "已排盘" : "—",
+          tone: stale ? "error" : "default",
+        },
+        { label: "PLATE", value: plate?.ok ? `${plate.count} PCS` : "—" },
+        {
+          label: "GCODE",
+          value: slice?.ok ? slice.filename : busy === "slice" ? "SLICING…" : "—",
+          tone: slice && !slice.ok ? "error" : "default",
+        },
+        {
+          label: "BAMBU",
+          value: printerSummary(printers.bambu),
+          tone: printers.bambu.error ? "error" : "default",
+        },
+        {
+          label: "MOONRAKER",
+          value: printerSummary(printers.moonraker),
+          tone: printers.moonraker.error ? "error" : "default",
+        },
+      ];
 
   return (
     <DevShell
@@ -476,21 +491,36 @@ export default function PrintPage() {
       status={status}
     >
       <div className="h-full min-h-0 overflow-y-auto p-3 lg:p-5 xl:overflow-hidden">
-        <div className="flex flex-col gap-3 xl:grid xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_400px]">
-          <section className="relative flex min-h-[260px] shrink-0 items-center justify-center overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card p-6 xl:min-h-0">
+        <div
+          className={
+            assembly
+              ? "flex flex-col gap-3 xl:grid xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_400px]"
+              : "flex h-full min-h-0"
+          }
+        >
+          <section className="relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card p-6 xl:min-h-0">
             {!hydrated ? (
               <p className="kerf-mono text-[11px] text-kerf-faint">正在恢复项目…</p>
             ) : !assembly ? (
-              <div className="max-w-[380px] text-center">
+              <div className="max-w-[460px] text-center">
                 <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">第 3 步 · 打印</p>
-                <p className="mt-1.5 text-[18px] font-semibold text-kerf-fg">这一步还没有零件</p>
-                <p className="mt-2 text-[12px] leading-5 text-kerf-muted">
-                  先在第 1 步导入网格，或在第 2 步生成一个模型；这里的排盘、切片和打印机就会接上。
+                <p className="mt-2 text-[22px] font-semibold tracking-tight text-kerf-fg">
+                  这一步还没有零件
                 </p>
-                <div className="mt-4 flex justify-center gap-2">
-                  <ToolLink href="/dev/preview">去导入</ToolLink>
+                <p className="mx-auto mt-2.5 max-w-[400px] text-[12.5px] leading-6 text-kerf-muted">
+                  有零件之后，这里会把它摆上热床、切片，产出两样东西：G-code（交给打印机）
+                  和采购清单（缺什么买什么）。
+                </p>
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  <ToolLink href="/dev/preview" variant="primary">
+                    去导入
+                  </ToolLink>
                   <ToolLink href="/dev/model">去建模</ToolLink>
+                  <ToolLink href="/dev/model?example=1">用示例走一遍</ToolLink>
                 </div>
+                <p className="kerf-mono mt-4 text-[10px] leading-5 text-kerf-faint">
+                  切片需要本机装有 Bambu Studio 或 OrcaSlicer；没有也能先看排盘和 BOM。
+                </p>
               </div>
             ) : loadError ? (
               <div className="flex max-w-sm flex-col items-center gap-3">
@@ -505,6 +535,7 @@ export default function PrintPage() {
             )}
           </section>
 
+          {assembly ? (
           <aside className="kerf-no-scrollbar -mr-1 min-h-0 space-y-3 overflow-y-auto pr-1">
             <SlicerCard
               catalog={slicers}
@@ -645,6 +676,21 @@ export default function PrintPage() {
                       prompt={`界面已经切片成功，产物路径在工作台快照的「切片产物」里。按快照里在线的打印机选一台，用 send_to_printer 把该路径的 G-code 上传并开始打印。这一步不可逆，必须等我确认；我没确认之前不要说已发送。`}
                     />
                   </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <a
+                      href={gcodeDownloadUrl(slice.filename)}
+                      download={slice.filename}
+                      className="kerf-mono shrink-0 rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-fg transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover active:scale-[.97] active:duration-[90ms]"
+                    >
+                      下载 G-code
+                    </a>
+                    <span
+                      className="kerf-mono min-w-0 flex-1 truncate text-[9px] text-kerf-faint"
+                      title={slice.gcodePath}
+                    >
+                      {slice.gcodePath}
+                    </span>
+                  </div>
                   {slice.droppedOverrides && slice.droppedOverrides.length > 0 ? (
                     <p className="kerf-mono mt-2 text-[9px] leading-4 text-kerf-warn">
                       本引擎未生效：
@@ -678,6 +724,7 @@ export default function PrintPage() {
               onUpload={(file) => void uploadGcode("moonraker", file)}
             />
           </aside>
+        ) : null}
         </div>
       </div>
     </DevShell>
