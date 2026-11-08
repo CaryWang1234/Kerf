@@ -2,9 +2,11 @@ import type { ProjectEntry, ProjectRecord } from "@/lib/project/codec";
 import type {
   DefaultModel,
   FetchModelResult,
+  GcodeItem,
   GenerateBomResult,
   SaveHistoryResult,
   SearchModelsResult,
+  SetupInfo,
   SidecarHealth,
   SidecarParamDef,
   SidecarRenderResult,
@@ -60,6 +62,19 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 180_000)
 
 export function getHealth(): Promise<SidecarHealth> {
   return request<SidecarHealth>("/api/health", { method: "GET" }, 5_000);
+}
+
+export function getSetup(): Promise<SetupInfo> {
+  return request<SetupInfo>("/api/setup", { method: "GET" }, 30_000);
+}
+
+export async function getGcodeHistory(): Promise<GcodeItem[]> {
+  const payload = await request<{ ok: boolean; items: GcodeItem[] }>(
+    "/api/gcode",
+    { method: "GET" },
+    10_000,
+  );
+  return payload.items ?? [];
 }
 
 export function getDefaultModel(): Promise<DefaultModel> {

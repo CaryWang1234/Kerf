@@ -395,6 +395,22 @@ def main() -> int:
             # 这里不截图：52 万面留在视口里时 swiftshader 每帧都在满载，
             # 截图会把整轮走查拖成十分钟以上。
 
+            # --- P1：单位 sanity + 装配删件 ---
+            tiny = fixture_dir / "tiny-inch.stl"
+            write_stl(tiny, size_mm=0.5)
+            page.set_input_files("input[type=file]", str(tiny))
+            wait_for_file(page, "tiny-inch.stl")
+            page.wait_for_selector("text=尺寸检查", timeout=10_000)
+            check("P1 过小尺寸给出英寸/米换算建议",
+                  page.locator("text=×25.4（英寸）").count() >= 1)
+            page.locator("button", has_text="×25.4（英寸）").click()
+            page.wait_for_timeout(400)
+            check("P1 一键按英寸换算（0.5 → 12.7 mm）",
+                  bbox_of(page) == ("12.7", "12.7", "12.7"), str(bbox_of(page)))
+            page.locator("details > summary", has_text="零件").click()
+            check("P1 只剩一个零件时移除按钮禁用",
+                  page.locator("details button", has_text="移除零件").is_disabled())
+
             check("全程无页面异常", not page_errors, "; ".join(page_errors[:2]))
             browser.close()
     finally:

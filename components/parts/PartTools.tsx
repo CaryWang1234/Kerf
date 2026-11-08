@@ -6,6 +6,7 @@ import {
   computeVolumeCm3,
   partBottomZMm,
   partSizeMm,
+  removeAssemblyPart,
   rotateAssemblyPart,
   scaleAssemblyPart,
   seatPartOnBed,
@@ -98,6 +99,18 @@ export default function PartTools() {
     if (undoWorkbenchEdit()) {
       setError(null);
       setRepairNote(null);
+    }
+  }
+
+  function removePart() {
+    if (!assembly || !part) return;
+    try {
+      applyWorkbenchEdit(removeAssemblyPart(assembly, part.id), workbench.origin);
+      setPickedPartId(null);
+      setError(null);
+      setRepairNote(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "移除失败");
     }
   }
 
@@ -304,6 +317,15 @@ export default function PartTools() {
               className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms] disabled:opacity-35"
             >
               {repairing ? "修复中…" : "修复网格"}
+            </button>
+            <button
+              type="button"
+              onClick={removePart}
+              disabled={assembly.parts.length <= 1}
+              title={assembly.parts.length <= 1 ? "至少保留一个零件" : "从装配里移除当前零件"}
+              className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-danger/50 hover:bg-kerf-hover hover:text-kerf-danger active:scale-[.97] active:duration-[90ms] disabled:opacity-35 disabled:hover:border-kerf-line disabled:hover:text-kerf-muted"
+            >
+              移除零件
             </button>
           </div>
 

@@ -269,6 +269,11 @@ def main() -> int:
                 check("K9b G-code 下载直链可达且与落盘一致",
                       bool(href) and len(downloaded) == gcode_path.stat().st_size,
                       f"href={href} bytes={len(downloaded)}")
+                page.wait_for_function(
+                    "(name) => [...document.querySelectorAll('section')]"
+                    ".some(el => el.innerText.includes('产物历史') && el.innerText.includes(name))",
+                    arg=step3.group(1), timeout=30_000)
+                check("K9c 产物历史列出刚切的 G-code", True)
                 header: dict[str, str] = {}
                 with gcode_path.open("r", encoding="utf-8", errors="ignore") as fh:
                     for i, line in enumerate(fh):
@@ -294,6 +299,16 @@ def main() -> int:
                 check("K12e bambu 全部已核实，无丢弃",
                       "本引擎未生效" not in page.inner_text("body"))
                 print(f"     产物：{step3.group(1)} {step3.group(2)} · {step3.group(3)}")
+
+                # 配置向导：列出切片器/打印机/外部源的环境变量，且不回显令牌
+                page.get_by_role("button", name="配置").first.click()
+                page.wait_for_selector("text=配置向导", timeout=30_000)
+                # 等 /api/setup 返回后再断言，否则只看到「检测中」
+                page.wait_for_selector("text=外部模型源", timeout=30_000)
+                page.wait_for_selector("text=KERF_PRINTABLES_TOKEN", timeout=30_000)
+                check("K12f 配置向导列出打印机与外部源环境变量", True)
+                page.keyboard.press("Escape")
+                page.wait_for_selector("text=配置向导", state="hidden", timeout=10_000)
             page.screenshot(path=str(shot_dir / "walk_print_pipeline_print.png"), full_page=True)
 
             # ---- AI 模型管理 ----

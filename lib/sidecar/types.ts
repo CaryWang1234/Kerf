@@ -36,6 +36,41 @@ export interface SidecarRepairResult {
   after?: SidecarReport;
 }
 
+export interface SetupSlicers {
+  ready: boolean;
+  engineLabel: string;
+  hint: string;
+  engines: { id: string; label: string }[];
+}
+
+export interface SetupPrinter {
+  configured: boolean;
+  env: string;
+  error: string;
+  hint: string;
+}
+
+export interface SetupSource {
+  id: string;
+  label: string;
+  env: string;
+  hint: string;
+  configured: boolean;
+}
+
+export interface SetupInfo {
+  ok: boolean;
+  slicers: SetupSlicers;
+  printers: { bambu: SetupPrinter; moonraker: SetupPrinter };
+  sources: SetupSource[];
+}
+
+export interface GcodeItem {
+  filename: string;
+  bytes: number;
+  updatedAt: number;
+}
+
 export interface RenderSuccess {
   ok: true;
   kernel: "scad";

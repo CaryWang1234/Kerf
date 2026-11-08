@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useRef, useState, type DragEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type DragEvent } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
 import ModelSearch from "@/components/search/ModelSearch";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
@@ -13,11 +13,13 @@ import {
   SIMPLIFY_THRESHOLD_TRIANGLES,
   parseFile,
 } from "@/lib/importers";
-import { appendAssemblyPart, partBottomZMm, seatPartOnBed } from "@/lib/importers/common";
+import { appendAssemblyPart, partBottomZMm, partSizeMm, scaleAssemblyPart, seatPartOnBed } from "@/lib/importers/common";
+import { suggestUnitFix } from "@/lib/importers/units";
 import type { Assembly, Part } from "@/lib/ir/types";
 import { fetchModel } from "@/lib/sidecar/client";
 import type { SearchModelResult } from "@/lib/sidecar/types";
 import {
+  applyWorkbenchEdit,
   getWorkbench,
   setWorkbenchAssembly,
   setWorkbenchScad,
@@ -74,7 +76,7 @@ function describeProcessedPart(part: Part | null): string | null {
 export default function PreviewPage() {
   // 当前零件是三个页面共享的状态：这里只读 store，不再自己留一份副本，
   // 否则切页重挂载就会显示成空的，看起来像导入的东西丢了。
-  const { assembly, hydrated } = useWorkbench();
+  const { assembly, hydrated, origin } = useWorkbench();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -191,6 +193,19 @@ export default function PreviewPage() {
         part.canonicalMesh.boundsMm.maxMm[2] - part.canonicalMesh.boundsMm.minMm[2],
       ] as const)
     : null;
+  // 单位混淆只对单件导入给建议：多件装配里逐件换算容易误伤
+  const unitFix = useMemo(() => {
+    if (!assembly || assembly.parts.length !== 1) return null;
+    return suggestUnitFix(Math.max(...partSizeMm(assembly.parts[0])));
+  }, [assembly]);
+
+  function applyUnitFactor(factor: number) {
+    if (!assembly || assembly.parts.length !== 1) return;
+    applyWorkbenchEdit(
+      scaleAssemblyPart(assembly, assembly.parts[0].id, factor),
+      origin,
+    );
+  }
 
   const status: DevStatusItem[] = [
     { label: "FILE", value: fileName ?? "—" },
@@ -312,6 +327,25 @@ export default function PreviewPage() {
                 {part.canonicalMesh.triangleCount.toLocaleString("zh-CN")} TRI ·{" "}
                 {part.volumeCm3.toFixed(2)} CM³
               </p>
+            </div>
+          ) : null}
+
+          {unitFix ? (
+            <div className="absolute bottom-4 right-4 max-w-[320px] rounded-kerf-lg border border-kerf-line bg-kerf-card/90 px-3.5 py-3 shadow-lg shadow-black/25 backdrop-blur-md">
+              <p className="kerf-mono text-[9px] tracking-[0.18em] text-kerf-faint">尺寸检查</p>
+              <p className="mt-1 text-[11px] leading-5 text-kerf-fg">{unitFix.text}</p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {unitFix.options.map((option) => (
+                  <button
+                    key={option.label}
+                    type="button"
+                    onClick={() => applyUnitFactor(option.factor)}
+                    className="kerf-mono rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms]"
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : null}
 

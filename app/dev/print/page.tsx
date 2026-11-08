@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
+import SetupGuide from "@/components/setup/SetupGuide";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { assemblyPrintableItems } from "@/lib/bom/rows";
 import { AssemblySchema, type Assembly } from "@/lib/ir/types";
@@ -15,7 +16,8 @@ import {
 } from "@/lib/printers/adapter";
 import { canPerform } from "@/lib/printers/state-machine";
 import type { PrinterKind, PrinterStatus } from "@/lib/printers/types";
-import { generateBom, gcodeDownloadUrl } from "@/lib/sidecar/client";
+import { generateBom, getGcodeHistory, gcodeDownloadUrl } from "@/lib/sidecar/client";
+import type { GcodeItem } from "@/lib/sidecar/types";
 import { getSlicers, updateSlicerSettings } from "@/lib/slicers/client";
 import type {
   OverrideSpec,
@@ -89,6 +91,7 @@ export default function PrintPage() {
   const [slicerError, setSlicerError] = useState<string | null>(null);
   const [slicerBusy, setSlicerBusy] = useState(false);
   const [bedMm, setBedMm] = useState(220);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [moreOverrides, setMoreOverrides] = useState(false);
 
@@ -483,6 +486,7 @@ export default function PrintPage() {
           <ToolButton onClick={() => assembly && void runPlate(assembly)} disabled={!assembly || busy !== null}>
             重新排盘
           </ToolButton>
+          <ToolButton onClick={() => setSetupOpen(true)}>配置</ToolButton>
           <ToolButton variant="primary" onClick={() => void runSlice()} disabled={!assembly || busy !== null || slicerBusy || !slicerReady}>
             切片
           </ToolButton>
@@ -723,10 +727,12 @@ export default function PrintPage() {
               onAction={(action) => void runPrinterAction("moonraker", action)}
               onUpload={(file) => void uploadGcode("moonraker", file)}
             />
+            <GcodeHistoryCard refreshKey={slice?.ok ? slice.filename : null} />
           </aside>
         ) : null}
         </div>
       </div>
+      <SetupGuide open={setupOpen} onClose={() => setSetupOpen(false)} />
     </DevShell>
   );
 }
@@ -791,6 +797,74 @@ function PrintBomCard({ assembly }: { assembly: Assembly }) {
           {busy ? "生成中…" : "打开可打印版"}
         </button>
       </div>
+    </section>
+  );
+}
+
+function GcodeHistoryCard({ refreshKey }: { refreshKey: string | null }) {
+  const [items, setItems] = useState<GcodeItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getGcodeHistory()
+      .then((next) => {
+        if (!cancelled) {
+          setItems(next);
+          setError(null);
+        }
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "读取产物历史失败");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
+  return (
+    <section className="overflow-hidden rounded-kerf-2xl border border-kerf-line bg-kerf-card">
+      <div className="flex h-10 items-center justify-between border-b border-kerf-line px-3.5">
+        <span className="text-[12px] font-medium text-kerf-fg">产物历史</span>
+        <span className="kerf-mono text-[9px] tracking-[0.12em] text-kerf-faint">
+          {items.length ? `最近 ${items.length} 份` : "本机"}
+        </span>
+      </div>
+      {items.length === 0 ? (
+        <p className="px-3.5 py-3 text-[10px] leading-4 text-kerf-faint">
+          {error ?? "切片成功后，G-code 会留在这里，随时可以下载。"}
+        </p>
+      ) : (
+        <ul className="divide-y divide-kerf-line/70">
+          {items.slice(0, 6).map((item) => {
+            const time = new Date(item.updatedAt).toLocaleString("zh-CN", {
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+            return (
+              <li key={item.filename} className="flex items-center gap-2 px-3.5 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="kerf-mono truncate text-[10px] text-kerf-fg" title={item.filename}>
+                    {item.filename}
+                  </p>
+                  <p className="kerf-mono text-[9px] text-kerf-faint">
+                    {(item.bytes / 1024).toFixed(1)} KB · {time}
+                  </p>
+                </div>
+                <a
+                  href={gcodeDownloadUrl(item.filename)}
+                  download={item.filename}
+                  className="kerf-mono shrink-0 rounded-kerf-sm border border-kerf-line px-2 py-1 text-[10px] text-kerf-muted transition hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg active:scale-[.97] active:duration-[90ms]"
+                >
+                  下载
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

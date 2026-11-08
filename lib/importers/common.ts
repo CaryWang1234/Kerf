@@ -352,6 +352,26 @@ export function appendAssemblyPart(
 }
 
 /**
+ * 从装配里移除一个零件及其实例。
+ * DECISION: 至少保留一个零件——清空装配会就地卸载 3D 视口，触发
+ * React 19 + R3F 的 removeChild 问题；要重新开始请新建项目。
+ */
+export function removeAssemblyPart(assembly: Assembly, partId: string): Assembly {
+  if (!assembly.parts.some((part) => part.id === partId)) {
+    throw new Error(`装配里没有这个零件：${partId}`);
+  }
+  if (assembly.parts.length <= 1) {
+    throw new Error("至少要保留一个零件");
+  }
+  const next: Assembly = {
+    ...assembly,
+    parts: assembly.parts.filter((part) => part.id !== partId),
+    instances: assembly.instances.filter((instance) => instance.partId !== partId),
+  };
+  return AssemblySchema.parse(next);
+}
+
+/**
  * 按系数缩放一个零件，结果烘进顶点而不是写 instance.transform。
  *
  * DECISION: boundsMm 与 volumeCm3 都是按原始顶点算的（见 buildPart），走

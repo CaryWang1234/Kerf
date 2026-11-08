@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 import socket
 import sys
 from pathlib import Path
 
 import bus
 import projects
+import search
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +18,9 @@ from pydantic import BaseModel, Field
 from ai.router import router as ai_router
 from app_version import APP_VERSION
 from geometry import repair
+from printers import bambu as bambu_printer
+from printers import moonraker as moonraker_printer
+from slicers import registry
 from slicers.runner import gcode_output_dir
 from config import (
     EXAMPLES_DIR,
@@ -312,6 +317,48 @@ def slicers() -> dict:
     return bus.run_sync("slicer_catalog", {})
 
 
+@app.get("/api/setup")
+def setup() -> dict:
+    """配置向导：只报告“配没配”，绝不回显令牌/路径里的敏感值。"""
+    engines = registry.discover_engines()
+    selection = registry.resolve_selection(engines)
+    bridge, bridge_error = bambu_printer.load_bridge()
+    moon_url = moonraker_printer.base_url()
+    return {
+        "ok": True,
+        "slicers": {
+            "ready": bool(selection.get("ready")),
+            "engineLabel": selection.get("engineLabel") or "",
+            "hint": selection.get("hint") or "",
+            "engines": [{"id": engine.id, "label": engine.label} for engine in engines],
+        },
+        "printers": {
+            "bambu": {
+                "configured": bridge is not None,
+                "env": "BAMBU_SDK_BRIDGE",
+                "error": bridge_error,
+                "hint": "设置为 module:factory，指向官方 SDK 封装；X2D 局域网直连需要设备证书与开发者模式，本地访问码 MQTT 不可用",
+            },
+            "moonraker": {
+                "configured": moon_url is not None,
+                "env": "KERF_MOONRAKER_URL",
+                "error": "" if moon_url else "KERF_MOONRAKER_URL 未配置",
+                "hint": "例如 KERF_MOONRAKER_URL=http://10.0.0.50:7125",
+            },
+        },
+        "sources": [
+            {
+                "id": key,
+                "label": value["label"],
+                "env": value["env"],
+                "hint": value["hint"],
+                "configured": bool(os.environ.get(value["env"], "").strip()),
+            }
+            for key, value in search.EXTERNAL_SOURCES.items()
+        ],
+    }
+
+
 @app.put("/api/slicers/settings")
 def update_slicer_settings(request: SlicerSettingsUpdate) -> dict:
     return bus.run_sync("slicer_settings", request.model_dump(exclude_unset=True))
@@ -337,6 +384,26 @@ def slice_plate(request: SliceRequest) -> dict:
 @app.post("/api/repair")
 def repair_mesh(request: RepairRequest) -> dict:
     return repair.repair_payload(request.positions, request.indices)
+
+
+@app.get("/api/gcode")
+def list_gcode() -> dict:
+    directory = gcode_output_dir()
+    items: list[dict] = []
+    if directory.is_dir():
+        for path in directory.glob("*.gcode"):
+            if not path.is_file():
+                continue
+            stat = path.stat()
+            items.append(
+                {
+                    "filename": path.name,
+                    "bytes": stat.st_size,
+                    "updatedAt": int(stat.st_mtime * 1000),
+                }
+            )
+    items.sort(key=lambda item: item["updatedAt"], reverse=True)
+    return {"ok": True, "items": items[:20]}
 
 
 @app.get("/api/gcode/{filename}")
