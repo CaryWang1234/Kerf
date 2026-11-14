@@ -1,8 +1,8 @@
 "use client";
 
 import { OrbitControls } from "@react-three/drei";
-import { Canvas } from "@react-three/fiber";
-import { useEffect, useMemo } from "react";
+import { Canvas, useThree, type ThreeEvent } from "@react-three/fiber";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Assembly, Instance, Part, Vec3 } from "@/lib/ir/types";
 import { useTheme } from "@/lib/theme";
@@ -21,6 +21,11 @@ export interface AssemblyViewerProps {
   exploded?: number;
   /** BOM 序号标注：partId → 行号（需打印区块，与导出 PDF 行号一致）；null 关闭 */
   bomNumbers?: Record<string, number> | null;
+  /** 摆放模式：提供 onMovePart 后零件可点选、可沿床面拖拽 */
+  selectedPartId?: string | null;
+  onSelectPart?: (partId: string) => void;
+  /** 拖拽松手时回调一次（mm，XY 平面）；拖拽中只动视觉，不写回 IR */
+  onMovePart?: (partId: string, deltaMm: Vec3) => void;
 }
 
 function partCenterMm(part: Part): Vec3 {
@@ -37,6 +42,9 @@ export default function AssemblyViewer({
   enableControls = false,
   exploded = 0,
   bomNumbers,
+  selectedPartId,
+  onSelectPart,
+  onMovePart,
 }: AssemblyViewerProps) {
   const theme = useTheme();
   const dark = theme === "dark";
@@ -121,6 +129,9 @@ export default function AssemblyViewer({
             transform={instance.transform}
             explodeOffset={explodeOffsets.get(part.id)}
             badge={rowNo != null ? { no: rowNo, dark } : null}
+            selected={instance.partId === selectedPartId}
+            onSelectPart={onSelectPart}
+            onMovePart={onMovePart}
           />
         );
       })}
@@ -165,12 +176,18 @@ function PartMesh({
   transform,
   explodeOffset,
   badge,
+  selected = false,
+  onSelectPart,
+  onMovePart,
 }: {
   part: Part;
   color: string;
   transform: Instance["transform"];
   explodeOffset?: Vec3;
   badge?: { no: number; dark: boolean } | null;
+  selected?: boolean;
+  onSelectPart?: (partId: string) => void;
+  onMovePart?: (partId: string, deltaMm: Vec3) => void;
 }) {
   const geometry = useMemo(() => {
     const next = new THREE.BufferGeometry();
@@ -186,13 +203,78 @@ function PartMesh({
   const bounds = part.canonicalMesh.boundsMm;
   const badgeZ = bounds.maxMm[2];
 
+  // 拖拽只改这里的视觉偏移；松手才由 onMovePart 烘进顶点（避免每帧重排大网格）
+  const controls = useThree((state) => state.controls) as { enabled: boolean } | null;
+  const gl = useThree((state) => state.gl);
+  const bedPlane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), []);
+  const dragStart = useRef<THREE.Vector3 | null>(null);
+  const dragDelta = useRef<Vec3>([0, 0, 0]);
+  const [dragOffset, setDragOffset] = useState<Vec3 | null>(null);
+
+  useEffect(() => {
+    gl.domElement.style.cursor = dragOffset ? "grabbing" : "";
+    return () => {
+      gl.domElement.style.cursor = "";
+    };
+  }, [dragOffset, gl]);
+
+  function endDrag(event: ThreeEvent<PointerEvent>, commit: boolean) {
+    if (!dragStart.current) return;
+    dragStart.current = null;
+    (event.target as Element).releasePointerCapture?.(event.pointerId);
+    if (controls) controls.enabled = true;
+    setDragOffset(null);
+    const delta = dragDelta.current;
+    if (commit && Math.hypot(delta[0], delta[1]) > 0.05) onMovePart?.(part.id, delta);
+  }
+
+  const offset: Vec3 = [
+    (explodeOffset?.[0] ?? 0) + (dragOffset?.[0] ?? 0),
+    (explodeOffset?.[1] ?? 0) + (dragOffset?.[1] ?? 0),
+    (explodeOffset?.[2] ?? 0) + (dragOffset?.[2] ?? 0),
+  ];
+
   // DECISION: P0 每个 Instance 只渲染一次；qty 仅用于 BOM，不做自动排布
   return (
-    <group position={explodeOffset ?? [0, 0, 0]}>
+    <group position={offset}>
       <group matrix={matrix} matrixAutoUpdate={false}>
-        <mesh geometry={geometry}>
+        <mesh
+          geometry={geometry}
+          onPointerDown={
+            onMovePart
+              ? (event) => {
+                  if (event.button !== 0) return;
+                  event.stopPropagation();
+                  onSelectPart?.(part.id);
+                  const hit = new THREE.Vector3();
+                  if (!event.ray.intersectPlane(bedPlane, hit)) return;
+                  dragStart.current = hit;
+                  dragDelta.current = [0, 0, 0];
+                  (event.target as Element).setPointerCapture(event.pointerId);
+                  if (controls) controls.enabled = false;
+                  setDragOffset([0, 0, 0]);
+                }
+              : undefined
+          }
+          onPointerMove={
+            onMovePart
+              ? (event) => {
+                  if (!dragStart.current) return;
+                  const hit = new THREE.Vector3();
+                  if (!event.ray.intersectPlane(bedPlane, hit)) return;
+                  const delta: Vec3 = [hit.x - dragStart.current.x, hit.y - dragStart.current.y, 0];
+                  dragDelta.current = delta;
+                  setDragOffset(delta);
+                }
+              : undefined
+          }
+          onPointerUp={onMovePart ? (event) => endDrag(event, true) : undefined}
+          onPointerCancel={onMovePart ? (event) => endDrag(event, false) : undefined}
+        >
           <meshStandardMaterial
             color={color}
+            emissive={selected ? "#f2c14e" : "#000000"}
+            emissiveIntensity={selected ? 0.3 : 0}
             flatShading
             roughness={0.72}
             metalness={0.04}

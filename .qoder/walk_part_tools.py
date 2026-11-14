@@ -190,6 +190,17 @@ def main() -> int:
         node = page.locator("text=处理记录")
         return node.first.inner_text() if node.count() else ""
 
+    def ensure_parts_open(page, want: bool) -> None:
+        # summary 点击是 toggle 不是「打开」：popover 被头部 overflow 容器裁剪，
+        # 开着也不挡视口，盲点会把开着点成关着。先读 DOM 状态再决定点不点。
+        is_open = page.evaluate("() => document.querySelector('details')?.open ?? false")
+        if is_open != want:
+            page.locator("details > summary", has_text="零件").click()
+        page.wait_for_function(
+            "(want) => (document.querySelector('details')?.open ?? false) === want",
+            arg=want, timeout=10_000,
+        )
+
     def bbox_of(page) -> tuple[str, ...]:
         node = page.locator("p", has_text=re.compile(r"BOUNDING BOX")).locator(
             "xpath=following-sibling::p[1]")
@@ -407,9 +418,68 @@ def main() -> int:
             page.wait_for_timeout(400)
             check("P1 一键按英寸换算（0.5 → 12.7 mm）",
                   bbox_of(page) == ("12.7", "12.7", "12.7"), str(bbox_of(page)))
-            page.locator("details > summary", has_text="零件").click()
+            ensure_parts_open(page, True)
             check("P1 只剩一个零件时移除按钮禁用",
                   page.locator("details button", has_text="移除零件").is_disabled())
+
+            # --- 摆放：数值 / 对齐 / 拖拽 / 撤销 / 自动排布 ---
+            ensure_parts_open(page, False)
+
+            def placement_value(label: str) -> float:
+                return float(page.locator("label", has_text=label).locator("input").input_value())
+
+            page.wait_for_selector("text=摆放", timeout=10_000)
+            check("摆放卡片随装配出现", page.locator("text=在视口里直接拖动零件").count() == 1)
+            page.locator("button", has_text="居中热床").click()
+            page.wait_for_timeout(300)
+            check("居中热床后 X/Y 中心都是 110",
+                  abs(placement_value("X 中心") - 110) < 0.15
+                  and abs(placement_value("Y 中心") - 110) < 0.15,
+                  f'{placement_value("X 中心")}, {placement_value("Y 中心")}')
+            check("居中只动 XY，不动 Z", bottom_of(page) == "0.0", bottom_of(page))
+
+            x_input = page.locator("label", has_text="X 中心").locator("input")
+            x_input.fill("50")
+            x_input.press("Enter")
+            page.wait_for_timeout(300)
+            check("填 X=50 生效并留下移动记录",
+                  abs(placement_value("X 中心") - 50) < 0.15 and "移动" in processed_of(page),
+                  f'{placement_value("X 中心")} / {processed_of(page)}')
+            page.locator("button", has_text="贴左").click()
+            page.wait_for_timeout(300)
+            check("贴左后 X 中心等于半宽（6.35）",
+                  abs(placement_value("X 中心") - 6.35) < 0.15, str(placement_value("X 中心")))
+
+            # 拖拽需要一个在屏幕上够大的目标：先 ×10 再居中
+            ensure_parts_open(page, True)
+            page.locator("details button", has_text=re.compile(r"^×10$")).click()
+            page.wait_for_timeout(300)
+            page.locator("button", has_text="居中热床").click()
+            page.wait_for_timeout(300)
+            canvas = page.locator("canvas").bounding_box()
+            cx, cy = canvas["x"] + canvas["width"] / 2, canvas["y"] + canvas["height"] / 2
+            page.mouse.move(cx, cy)
+            page.mouse.down()
+            page.mouse.move(cx + 80, cy + 30, steps=12)
+            page.mouse.up()
+            page.wait_for_timeout(400)
+            dragged_x = placement_value("X 中心")
+            check("视口拖拽把零件沿床面挪动（X 中心变大）", dragged_x > 111, str(dragged_x))
+            check("拖拽烘进顶点并留下移动记录", "移动" in processed_of(page), processed_of(page))
+            check("拖拽只动 XY，底部仍贴床", bottom_of(page) == "0.0", bottom_of(page))
+            page.screenshot(path=str(shot_dir / "tools_dragged.png"))
+
+            ensure_parts_open(page, True)
+            page.locator("details button", has_text="撤销").click()
+            page.wait_for_timeout(300)
+            check("撤销回退拖拽（X 中心回 110）",
+                  abs(placement_value("X 中心") - 110) < 0.15, str(placement_value("X 中心")))
+            page.locator("button", has_text="自动排布").click()
+            page.wait_for_timeout(300)
+            check("自动排布把件放到 (5,5) 留白位（127 宽 → 中心 68.5）",
+                  abs(placement_value("X 中心") - 68.5) < 0.15
+                  and abs(placement_value("Y 中心") - 68.5) < 0.15,
+                  f'{placement_value("X 中心")}, {placement_value("Y 中心")}')
 
             check("全程无页面异常", not page_errors, "; ".join(page_errors[:2]))
             browser.close()

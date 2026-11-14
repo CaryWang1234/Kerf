@@ -309,6 +309,56 @@ def main() -> int:
                 check("K12f 配置向导列出打印机与外部源环境变量", True)
                 page.keyboard.press("Escape")
                 page.wait_for_selector("text=配置向导", state="hidden", timeout=10_000)
+
+                # ---- 打印队列（参考 XplorePrint 裁剪）：增 / 排序 / 开始失败可见 / 移除 / 自动续打开关 ----
+                queue_card = page.locator("section", has_text="打印队列").first
+                queue_card.wait_for(timeout=15_000)
+                gcode_name = step3.group(1)
+                wait_until(lambda: gcode_name in queue_card.inner_text(), 15, "队列入队表单带上刚切的产物")
+                check("Q1 队列卡片出现在打印页且可选刚切的产物", True)
+
+                def api_queue() -> dict:
+                    return get_json(f"{base_api}/api/queue")
+
+                queue_card.locator("button", has_text="加入队列").click()
+                wait_until(lambda: len(api_queue()["items"]) == 1, 10, "第一单入队")
+                check("Q2 加入队列后 waiting 落库",
+                      api_queue()["items"][0]["status"] == "waiting"
+                      and api_queue()["items"][0]["filename"] == gcode_name,
+                      json.dumps(api_queue()["items"], ensure_ascii=False)[:200])
+                queue_card.locator("select[aria-label='选择打印机']").select_option("moonraker")
+                queue_card.locator("button", has_text="加入队列").click()
+                wait_until(lambda: len(api_queue()["items"]) == 2, 10, "第二单入队")
+                check("Q2b 同一产物可排给另一台打印机",
+                      [item["kind"] for item in api_queue()["items"]] == ["bambu", "moonraker"])
+
+                queue_card.locator("button[aria-label^='下移']").first.click()
+                wait_until(lambda: api_queue()["items"][0]["kind"] == "moonraker", 10, "下移生效")
+                check("Q3 下移交换等待顺序（UI → API 一致）", True)
+
+                # 走查环境没配打印机：开始必须落到 failed 并把原因写在界面上，不许假成功
+                queue_card.locator("li").nth(1).locator("button", has_text="开始").click()
+                wait_until(lambda: api_queue()["items"][1]["status"] == "failed", 15, "未配置打印机开始失败")
+                check("Q4 未配置打印机时开始落到 failed",
+                      "BAMBU_SDK_BRIDGE" in (api_queue()["items"][1].get("error") or ""),
+                      json.dumps(api_queue()["items"][1], ensure_ascii=False)[:200])
+                wait_until(lambda: "失败" in queue_card.inner_text()
+                           and "BAMBU_SDK_BRIDGE" in queue_card.inner_text(), 10, "失败原因上界面")
+                check("Q4b 失败状态与原因在队列卡片可见", True)
+
+                queue_card.locator("li").nth(1).locator("button", has_text="移除").click()
+                wait_until(lambda: len(api_queue()["items"]) == 1, 10, "移除失败单")
+                queue_card.locator("li").first.locator("button", has_text="移除").click()
+                wait_until(lambda: len(api_queue()["items"]) == 0, 10, "移除等待单")
+                # API 归零 ≠ 界面已回显：4s 轮询/动作后 reload 还在飞，等文案落地
+                wait_until(lambda: "队列是空的" in queue_card.inner_text(), 10, "空态文案上界面")
+                check("Q5 移除后队列归空且回空态文案", True)
+
+                queue_card.locator("label", has_text="自动续打").locator("input").set_checked(True)
+                wait_until(lambda: api_queue()["autoAdvance"] is True, 10, "自动续打开启落库")
+                queue_card.locator("label", has_text="自动续打").locator("input").set_checked(False)
+                wait_until(lambda: api_queue()["autoAdvance"] is False, 10, "自动续打关闭落库")
+                check("Q6 自动续打默认关、开关落库", True)
             page.screenshot(path=str(shot_dir / "walk_print_pipeline_print.png"), full_page=True)
 
             # ---- AI 模型管理 ----

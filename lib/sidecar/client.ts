@@ -4,6 +4,8 @@ import type {
   FetchModelResult,
   GcodeItem,
   GenerateBomResult,
+  QueueInfo,
+  QueueItem,
   SaveHistoryResult,
   SearchModelsResult,
   SetupInfo,
@@ -130,6 +132,56 @@ export function repairMesh(input: {
 /** G-code 下载直链（切片输出目录内，服务端防穿越） */
 export function gcodeDownloadUrl(filename: string): string {
   return `${SIDECAR_URL}/api/gcode/${encodeURIComponent(filename)}`;
+}
+
+export function getQueue(): Promise<QueueInfo> {
+  return request<QueueInfo>("/api/queue", { method: "GET" }, 30_000);
+}
+
+/** 队列动作的 ok:false 都带人话 error，统一抛成 SidecarError */
+async function queueAction<T extends { ok: boolean; error?: string | null }>(
+  path: string,
+  body?: unknown,
+  method = "POST",
+): Promise<T> {
+  const payload = await request<T>(
+    path,
+    { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) },
+    60_000,
+  );
+  if (!payload.ok) throw new SidecarError(payload.error ?? "队列操作失败");
+  return payload;
+}
+
+export async function addQueueItem(kind: QueueItem["kind"], filename: string): Promise<QueueItem> {
+  const payload = await queueAction<{ ok: boolean; error?: string; item: QueueItem }>("/api/queue", {
+    kind,
+    filename,
+  });
+  return payload.item;
+}
+
+export async function removeQueueItem(id: string): Promise<void> {
+  await queueAction(`/api/queue/${encodeURIComponent(id)}`, undefined, "DELETE");
+}
+
+export async function reorderQueue(orderedIds: string[]): Promise<void> {
+  await queueAction("/api/queue/reorder", { orderedIds });
+}
+
+export async function startQueueItem(id: string): Promise<QueueItem> {
+  const payload = await queueAction<{ ok: boolean; error?: string | null; item: QueueItem }>(
+    `/api/queue/${encodeURIComponent(id)}/start`,
+  );
+  return payload.item;
+}
+
+export async function cancelQueueItem(id: string): Promise<void> {
+  await queueAction(`/api/queue/${encodeURIComponent(id)}/cancel`);
+}
+
+export async function setQueueAutoAdvance(enabled: boolean): Promise<void> {
+  await queueAction("/api/queue/auto-advance", { enabled });
 }
 
 export function searchModels(input: {

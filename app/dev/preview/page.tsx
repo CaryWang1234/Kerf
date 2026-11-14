@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useCallback, useMemo, useRef, useState, type DragEvent } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
+import PlacementTools from "@/components/parts/PlacementTools";
 import ModelSearch from "@/components/search/ModelSearch";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { IconImport } from "@/components/shell/icons";
@@ -14,8 +15,9 @@ import {
   parseFile,
 } from "@/lib/importers";
 import { appendAssemblyPart, partBottomZMm, partSizeMm, scaleAssemblyPart, seatPartOnBed } from "@/lib/importers/common";
+import { translateAssemblyPart } from "@/lib/importers/placement";
 import { suggestUnitFix } from "@/lib/importers/units";
-import type { Assembly, Part } from "@/lib/ir/types";
+import type { Assembly, Part, Vec3 } from "@/lib/ir/types";
 import { fetchModel } from "@/lib/sidecar/client";
 import type { SearchModelResult } from "@/lib/sidecar/types";
 import {
@@ -70,6 +72,13 @@ function describeProcessedPart(part: Part | null): string | null {
     const mm = Number(seat);
     if (Number.isFinite(mm)) bits.push(`垫底 ${mm > 0 ? "+" : ""}${mm.toFixed(2)} mm`);
   }
+  const move = lastLineageValue(part, "move");
+  if (move) {
+    const axes = move.split(",").map(Number);
+    if (axes.length === 3 && axes.every(Number.isFinite)) {
+      bits.push(`移动 ${axes.map((value) => value.toFixed(1)).join(", ")} mm`);
+    }
+  }
   return bits.length ? bits.join(" · ") : null;
 }
 
@@ -83,6 +92,7 @@ export default function PreviewPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [seatOnImport, setSeatOnImport] = useState(true);
   const [simplifyOnImport, setSimplifyOnImport] = useState(true);
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useWorkbenchUi({
@@ -207,6 +217,18 @@ export default function PreviewPage() {
     );
   }
 
+  // 拖拽松手才烘焙一次：读最新 store，不用拖拽开始时的旧装配
+  const movePart = useCallback((partId: string, deltaMm: Vec3) => {
+    const current = getWorkbench();
+    if (!current.assembly) return;
+    try {
+      applyWorkbenchEdit(translateAssemblyPart(current.assembly, partId, deltaMm), current.origin);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "摆放失败");
+    }
+  }, []);
+
   const status: DevStatusItem[] = [
     { label: "FILE", value: fileName ?? "—" },
     {
@@ -270,7 +292,13 @@ export default function PreviewPage() {
               <p className="kerf-mono text-[11px] text-kerf-faint">正在恢复项目…</p>
             </div>
           ) : assembly ? (
-            <AssemblyViewer assembly={assembly} enableControls />
+            <AssemblyViewer
+              assembly={assembly}
+              enableControls
+              selectedPartId={selectedPartId ?? assembly.parts[0]?.id ?? null}
+              onSelectPart={setSelectedPartId}
+              onMovePart={movePart}
+            />
           ) : (
             <div className="flex h-full items-center justify-center p-6">
               <div className="w-full max-w-[500px] text-center">
@@ -316,6 +344,8 @@ export default function PreviewPage() {
               <span className="kerf-mono text-[9px] text-kerf-faint">Ctrl+I 让 AI 检查</span>
             </div>
           ) : null}
+
+          {assembly ? <PlacementTools selectedPartId={selectedPartId} /> : null}
 
           {assembly && part && sizeMm ? (
             <div className="pointer-events-none absolute bottom-4 left-4 rounded-kerf-lg border border-kerf-line bg-kerf-card/70 px-4 py-3 shadow-lg shadow-black/20 backdrop-blur-md">

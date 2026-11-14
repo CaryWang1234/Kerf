@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import bus
+import print_queue
 import projects
 import search
 import uvicorn
@@ -118,6 +119,19 @@ class ProjectSaveRequest(BaseModel):
 class RepairRequest(BaseModel):
     positions: list[float]
     indices: list[int]
+
+
+class QueueAddRequest(BaseModel):
+    kind: str
+    filename: str
+
+
+class QueueReorderRequest(BaseModel):
+    orderedIds: list[str]
+
+
+class QueueAutoAdvanceRequest(BaseModel):
+    enabled: bool
 
 
 @app.get("/api/health")
@@ -414,6 +428,62 @@ def download_gcode(filename: str) -> FileResponse:
     if target.parent != directory or not target.is_file():
         raise HTTPException(status_code=404, detail="G-code 不存在")
     return FileResponse(target, filename=filename, media_type="application/octet-stream")
+
+
+@app.get("/api/queue")
+async def queue_list() -> dict:
+    return {"ok": True, **await print_queue.get_queue()}
+
+
+@app.post("/api/queue")
+async def queue_add(request: QueueAddRequest) -> dict:
+    try:
+        item = await print_queue.locked_mutation(print_queue.add_item, request.kind, request.filename)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/queue/{item_id}")
+async def queue_remove(item_id: str) -> dict:
+    try:
+        await print_queue.locked_mutation(print_queue.remove_item, item_id)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True}
+
+
+@app.post("/api/queue/reorder")
+async def queue_reorder(request: QueueReorderRequest) -> dict:
+    try:
+        await print_queue.locked_mutation(print_queue.reorder, request.orderedIds)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True}
+
+
+@app.post("/api/queue/auto-advance")
+async def queue_auto_advance(request: QueueAutoAdvanceRequest) -> dict:
+    await print_queue.locked_mutation(print_queue.set_auto_advance, request.enabled)
+    return {"ok": True, "autoAdvance": request.enabled}
+
+
+@app.post("/api/queue/{item_id}/start")
+async def queue_start(item_id: str) -> dict:
+    try:
+        item = await print_queue.start_item(item_id)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": item["status"] == "printing", "item": item, "error": item.get("error")}
+
+
+@app.post("/api/queue/{item_id}/cancel")
+async def queue_cancel(item_id: str) -> dict:
+    try:
+        item = await print_queue.cancel_item(item_id)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True, "item": item}
 
 
 if WEB_DIR.is_dir():

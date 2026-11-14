@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AskAiButton from "@/components/ai/AskAiButton";
+import QueueCard from "@/components/print/QueueCard";
 import SetupGuide from "@/components/setup/SetupGuide";
 import DevShell, { ToolButton, ToolLink, type DevStatusItem } from "@/components/shell/DevShell";
 import { assemblyPrintableItems } from "@/lib/bom/rows";
@@ -706,6 +707,8 @@ export default function PrintPage() {
                 </div>
               ) : null}
             </section>
+
+            <QueueCard refreshKey={slice?.ok ? slice.filename : null} />
 
             {assembly ? <PrintBomCard assembly={assembly} /> : null}
 

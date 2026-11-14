@@ -71,6 +71,25 @@ export interface GcodeItem {
   updatedAt: number;
 }
 
+export type QueueItemStatus = "waiting" | "printing" | "completed" | "cancelled" | "failed";
+
+export interface QueueItem {
+  id: string;
+  kind: "bambu" | "moonraker";
+  filename: string;
+  status: QueueItemStatus;
+  remotePath: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface QueueInfo {
+  ok: boolean;
+  items: QueueItem[];
+  autoAdvance: boolean;
+}
+
 export interface RenderSuccess {
   ok: true;
   kernel: "scad";
