@@ -1,14 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="56" fill="#FFFFFF"/>
-  <svg x="38.80" y="30.50" width="178.40" height="195.00" viewBox="24.00 42.00 180.00 196.00">
-    <defs>
-      <mask id="kerf" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
-        <rect width="256" height="256" fill="#fff"/>
-        <path fill="#000" d="M -135.84 -130.85 L 105.62 -251.58 L 260.81 58.78 L 19.34 179.52 Z"/>
-        <path fill="none" stroke="#000" stroke-width="12" d="M 112.00 150.00 L 112.00 234.00"/>
-      </mask>
-    </defs>
-    <circle cx="166.00" cy="80.00" r="34.00" fill="#F2C14E"/>
-    <path fill="#000000" mask="url(#kerf)" d="M 112.00 66.00 L 196.00 108.00 L 196.00 192.00 L 112.00 234.00 L 28.00 192.00 L 28.00 108.00 Z"/>
-  </svg>
+  <circle cx="128" cy="128" r="120.00" fill="#FFFFFF"/>
+  <g transform="translate(128 128) scale(0.84) translate(-128 -128)">
+    <path fill="#000000" d="M 20.00 140.38 L 217.36 68.55 L 236.00 96.15 L 233.93 114.09 L 222.99 146.01 L 195.98 127.90 L 185.03 159.83 L 158.03 141.72 L 147.08 173.64 L 120.07 155.53 L 109.13 187.45 L 82.12 169.35 L 36.58 185.92 Z"/>
+  </g>
 </svg>

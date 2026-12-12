@@ -444,7 +444,7 @@ completed:
   - R3F 场景：220×220mm 热床 + OrbitControls + Assembly 渲染
   - /dev/preview 路由：拖入 STL/GLB 显示并输出 bbox/三角面/体积
   - 统一结构测试：STL 与 GLB 导入结果除 provenance 外完全一致
-  - 桌面安装包（SLATE 同款形式）：PyInstaller one-folder + pywebview 内嵌 FastAPI，Inno Setup 生成 installer/Kerf-Setup-<version>.exe
+  - 桌面安装包（SLATE 同款形式）：PyInstaller one-folder + pywebview 内嵌 FastAPI，Inno Setup 生成 installer/Kerf-Setup-<version>.exe；npm/pnpm 命令统一入口 `package`（全量）、`package:app`（前端+桌面包）、`package:web`、`package:sidecar`、`package:installer`，`package:doctor` 预检环境、`package:verify` 核对已有产物；只有用户明确要求时才执行构建
   - 切片管线（Bambu Studio 优先，OrcaSlicer 兼容）：server/slicers/registry.py 发现引擎与预设（继承合并、热床尺寸、按机型/喷嘴过滤），runner.py 无头切片；打印页可选机型/工艺/材料并覆盖层高/填充/支撑（前端串行队列防丢写）
   - AI 模型管理：多 OpenAI 兼容端点 CRUD（密钥掩码、留空不改、清除需显式）、GET /models 探测延迟、Ollama 自动发现；走查脚本验证全链路
   - 走查 harness：.qoder/walk_print_pipeline.py（SLATE 同款 Playwright 走查，自起隔离 sidecar+dev server，53 项断言覆盖打印管线与切片参数表回读、AI 模型管理、快照注入、能力分界/任务模式/入口交接、P3/P4 搜索+BOM+拖拽、版本回显与导入格式，53/53 全绿；截图写系统临时目录，避免 next dev 监听触发整页重载）

@@ -10,12 +10,14 @@
 # ② 导入后项目自动按文件名命名，步骤 1 的状态和「下一步」跟着变；
 # ③ 整页刷新（page.reload）后项目、零件、名称都回来——这是 store 单例做不到的；
 # ④ 新建项目 → 空状态 + 缺零件提示；从最近项目打开 → 零件恢复；
-# ⑤ 改名后刷新仍是新名字；菜单里能看到最近项目。
+# ⑤ 改名后刷新仍是新名字；菜单里能看到最近项目；
+# ⑥ 复制项目先落盘再另存，副本保留装配且原项目不变；失败不导航并显示原因。
 #
 # 跑法：python .qoder/walk_project_flow.py
 # ///
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -255,6 +257,60 @@ def main() -> int:
             page.reload(wait_until="networkidle", timeout=120_000)
             page.wait_for_selector("text=BOUNDING BOX", timeout=120_000)
             check("P17 改名后刷新仍是新名字", "我的支架" in chip(page), chip(page))
+
+            # ⑧ 复制项目：先保存当前状态，副本独立落盘并成为最近项目
+            mark("duplicate-project")
+            original_path = next(
+                path for path in project_files()
+                if path.name != "index.json"
+                and json.loads(path.read_text(encoding="utf-8")).get("name") == "我的支架"
+            )
+            original_record = json.loads(original_path.read_text(encoding="utf-8"))
+            before_count = len(project_files())
+            page.locator("header.h-14 button[title^='项目']").click()
+            page.get_by_role("button", name="复制项目", exact=True).click()
+            page.wait_for_function(
+                "() => document.querySelector('header.h-14')?.innerText.includes('我的支架 副本')",
+                timeout=60_000,
+            )
+            page.wait_for_selector("text=BOUNDING BOX", timeout=120_000)
+            copy_path = next(
+                path for path in project_files()
+                if path.name != "index.json"
+                and json.loads(path.read_text(encoding="utf-8")).get("name") == "我的支架 副本"
+            )
+            copy_record = json.loads(copy_path.read_text(encoding="utf-8"))
+            check("P17b 复制后打开副本且零件仍在",
+                  "我的支架 副本" in chip(page) and "cube-10mm" in rail(page),
+                  chip(page))
+            check("P17c 副本使用新 id 并完整保留项目数据",
+                  copy_record["id"] != original_record["id"]
+                  and copy_record["data"] == original_record["data"]
+                  and len(project_files()) == before_count + 1)
+            check("P17d 原项目没有被复制动作改写",
+                  json.loads(original_path.read_text(encoding="utf-8")) == original_record)
+
+            # ⑧b 待保存修改落盘失败时不跳转、不假报成功，错误出现在菜单里
+            mark("duplicate-project-failure")
+            page.route("**/api/projects", lambda route: route.abort())
+            page.locator("header.h-14 button[title^='项目']").click()
+            field = page.locator("input[aria-label='项目名称']")
+            field.fill("未保存副本")
+            field.press("Enter")
+            page.get_by_role("button", name="复制项目", exact=True).click()
+            page.wait_for_selector("p[role='alert']", timeout=30_000)
+            check("P17e 复制失败显示原因且不导航",
+                  "当前项目保存失败" in page.locator("p[role='alert']").inner_text()
+                  and page.url.endswith("/dev/preview")
+                  and "未保存副本" in chip(page),
+                  page.locator("p[role='alert']").inner_text())
+            page.unroute("**/api/projects")
+            mark("reload-after-failed-copy")
+            page.reload(wait_until="networkidle", timeout=120_000)
+            page.wait_for_selector("text=BOUNDING BOX", timeout=120_000)
+            check("P17f 刷新后回到已落盘副本",
+                  "我的支架 副本" in chip(page) and "未保存副本" not in chip(page),
+                  chip(page))
 
             check("P18 无页面异常", not page_errors, "; ".join(page_errors[:2]))
             page.screenshot(path=str(shot_dir / "project_flow.png"), full_page=True)

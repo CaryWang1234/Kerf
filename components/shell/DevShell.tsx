@@ -16,6 +16,7 @@ import {
   activateWorkbenchProject,
   assemblyFingerprint,
   createEmptyWorkbenchProject,
+  duplicateWorkbenchProject,
   flushWorkbenchSave,
   hydrateWorkbench,
   pauseWorkbenchSave,
@@ -226,8 +227,8 @@ export default function DevShell({ title, actions, status, children }: DevShellP
 
       <aside className="hidden w-[228px] shrink-0 flex-col border-r border-kerf-line bg-kerf-bg py-3 md:flex">
         <Link href="/dev/preview" title="KERF" className="mx-4 flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-kerf-sm bg-kerf-fg text-kerf-bg transition duration-[140ms] hover:opacity-90 active:scale-[.96] active:duration-[90ms]">
-            <KerfMark className="h-[26px] w-[26px]" tone="accent" />
+          <span className="flex h-8 w-8 items-center justify-center transition duration-[140ms] hover:opacity-90 active:scale-[.96] active:duration-[90ms]">
+            <KerfMark className="h-[28px] w-[28px]" />
           </span>
           <span className="kerf-mono text-[12px] font-semibold tracking-[0.22em] text-kerf-fg">KERF</span>
         </Link>
@@ -410,7 +411,7 @@ function HelpPanel({ hasPart, onClose }: { hasPart: boolean; onClose: () => void
           </li>
         ))}
       </ol>
-      <p className="mt-3 text-[10px] leading-4 text-kerf-faint">项目自动保存在本机；左栏随时显示下一步。</p>
+      <p className="mt-3 text-[10px] leading-4 text-kerf-faint">项目自动保存在本机；复制项目可保留当前状态再放心试验。</p>
       <div className="mt-3 border-t border-kerf-line/70 pt-3">
         <Link
           href={hasPart ? "/dev/preview" : "/dev/model?example=1"}
@@ -441,6 +442,7 @@ function ProjectMenu({
   const [draft, setDraft] = useState(name ?? "");
   const [recent, setRecent] = useState<ProjectEntry[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(name ?? "");
@@ -475,13 +477,25 @@ function ProjectMenu({
     window.location.assign("/dev/preview");
   };
 
+  const duplicateProject = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await duplicateWorkbenchProject();
+      window.location.assign("/dev/preview");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "复制项目失败");
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="relative shrink-0">
       <button
         type="button"
         onClick={() => (open ? setOpen(false) : openMenu())}
         className="flex max-w-[260px] items-center gap-1.5 rounded-full border border-kerf-line bg-kerf-card px-2.5 py-1 text-[10px] text-kerf-muted transition duration-[140ms] hover:border-kerf-line-strong hover:text-kerf-fg active:scale-[.98] active:duration-[90ms]"
-        title="项目：重命名 / 新建 / 最近"
+        title="项目：重命名 / 复制 / 新建 / 最近"
       >
         <span
           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -528,14 +542,31 @@ function ProjectMenu({
 
             <div className="mt-2.5 flex items-center justify-between border-t border-kerf-line/70 pt-2">
               <span className="kerf-mono px-1 text-[9px] tracking-[0.16em] text-kerf-faint">最近项目</span>
-              <button
-                type="button"
-                onClick={newProject}
-                className="kerf-mono rounded-full border border-kerf-line px-2.5 py-1 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg active:scale-[.97]"
-              >
-                新建项目
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || !name}
+                  onClick={() => void duplicateProject()}
+                  title="保留当前项目，另存一份副本并打开"
+                  className="kerf-mono rounded-full border border-kerf-line px-2.5 py-1 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg active:scale-[.97] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {busy ? "处理中…" : "复制项目"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void newProject()}
+                  className="kerf-mono rounded-full border border-kerf-line px-2.5 py-1 text-[9px] text-kerf-muted transition hover:border-kerf-line-strong hover:text-kerf-fg active:scale-[.97] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  新建项目
+                </button>
+              </div>
             </div>
+            {error ? (
+              <p role="alert" className="mt-2 rounded-kerf-sm bg-kerf-hover px-2 py-1.5 text-[10px] text-kerf-danger">
+                {error}
+              </p>
+            ) : null}
             <ul className="mt-1 max-h-[220px] overflow-y-auto">
               {recent === null ? (
                 <li className="px-1 py-2 text-[11px] text-kerf-faint">读取中…</li>

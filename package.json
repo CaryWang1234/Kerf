@@ -17,6 +17,11 @@
     "version:set": "node scripts/version.mjs --set",
     "package": "node scripts/package-desktop.mjs",
     "package:app": "node scripts/package-desktop.mjs --no-installer",
+    "package:web": "node scripts/package-desktop.mjs --only web",
+    "package:sidecar": "node scripts/package-desktop.mjs --only app",
+    "package:installer": "node scripts/package-desktop.mjs --only installer",
+    "package:doctor": "node scripts/package-desktop.mjs --doctor",
+    "package:verify": "node scripts/package-desktop.mjs --verify",
     "sidecar": "python -m uv run --directory server uvicorn main:app --host 127.0.0.1 --port 8765 --reload",
     "sidecar:mcp": "python -m uv run --directory server python mcp_server.py",
     "pytest": "python -m uv run --directory server pytest -q"

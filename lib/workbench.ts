@@ -80,16 +80,17 @@ function scheduleSave(): void {
   }, SAVE_DELAY_MS);
 }
 
-async function flushSave(): Promise<void> {
+async function flushSave(): Promise<boolean> {
   const project = snapshot.project;
-  if (!project || !snapshot.hydrated) return;
+  if (!project || !snapshot.hydrated) return false;
   if (saving) {
     dirty = true;
-    return;
+    return false;
   }
   saving = true;
   dirty = false;
   const savedId = project.id;
+  let saved = false;
   try {
     const current = snapshot;
     const data = encodeProjectData(current);
@@ -108,17 +109,19 @@ async function flushSave(): Promise<void> {
           ? { ...snapshot.project, updatedAt: entry.updatedAt }
           : snapshot.project,
     };
+    saved = true;
   } catch {
     snapshot = { ...snapshot, saveState: "error" };
     dirty = true;
   } finally {
     saving = false;
     emit();
-    if (dirty) {
-      dirty = false;
-      void flushSave();
-    }
   }
+  if (saved && dirty) {
+    dirty = false;
+    void flushSave();
+  }
+  return saved;
 }
 
 /**
@@ -275,6 +278,38 @@ export async function createEmptyWorkbenchProject(name = DEFAULT_PROJECT_NAME): 
     origin: null,
     data: { assembly: null, origin: null, scad: null, bom: null, job: null },
   });
+}
+
+export async function duplicateWorkbenchProject(): Promise<string> {
+  const project = snapshot.project;
+  if (!project) throw new Error("当前没有可复制的项目");
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  while (saving) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  if (dirty) {
+    await flushSave();
+    while (saving) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  }
+  if (dirty || snapshot.saveState === "error") {
+    throw new Error("当前项目保存失败，请恢复 sidecar 后重试");
+  }
+  const current = snapshot;
+  const id = crypto.randomUUID();
+  const suffix = " 副本";
+  const name = `${project.name.slice(0, 80 - suffix.length).trim()}${suffix}`;
+  await saveProject({
+    id,
+    name,
+    origin: current.origin,
+    data: encodeProjectData(current),
+  });
+  return id;
 }
 
 export function renameWorkbenchProject(name: string): void {

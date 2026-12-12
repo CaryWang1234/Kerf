@@ -2,7 +2,7 @@
 
 import { OrbitControls } from "@react-three/drei";
 import { Canvas, useThree, type ThreeEvent } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Assembly, Instance, Part, Vec3 } from "@/lib/ir/types";
 import { useTheme } from "@/lib/theme";
@@ -11,6 +11,14 @@ const BED_SIZE_MM = 220;
 const BED_CENTER_MM = BED_SIZE_MM / 2;
 /** 爆炸系数 1.0 时零件从装配中心向外推开的最大距离（mm） */
 const EXPLODE_MAX_MM = 80;
+
+type ViewKind = "focus" | "bed" | "top" | "zoom";
+type ViewCommand = { kind: ViewKind; nonce: number; factor?: number };
+type OrbitControlsState = {
+  target: THREE.Vector3;
+  update: () => void;
+  enabled: boolean;
+};
 
 export interface AssemblyViewerProps {
   /** 只渲染，不修改 Assembly */
@@ -26,6 +34,10 @@ export interface AssemblyViewerProps {
   onSelectPart?: (partId: string) => void;
   /** 拖拽松手时回调一次（mm，XY 平面）；拖拽中只动视觉，不写回 IR */
   onMovePart?: (partId: string, deltaMm: Vec3) => void;
+  /** 首次挂载/装配零件变化时的默认视角 */
+  initialView?: "bed" | "focus";
+  /** 显示聚焦、热床、顶视与缩放控件 */
+  showViewControls?: boolean;
 }
 
 function partCenterMm(part: Part): Vec3 {
@@ -37,6 +49,89 @@ function partCenterMm(part: Part): Vec3 {
   ];
 }
 
+function selectedBounds(assembly: Assembly, selectedPartId?: string | null): THREE.Box3 | null {
+  const box = new THREE.Box3();
+  for (const instance of assembly.instances) {
+    if (selectedPartId && instance.partId !== selectedPartId) continue;
+    const part = assembly.parts.find((candidate) => candidate.id === instance.partId);
+    if (!part) continue;
+    const bounds = part.canonicalMesh.boundsMm;
+    const partBox = new THREE.Box3(
+      new THREE.Vector3(...bounds.minMm),
+      new THREE.Vector3(...bounds.maxMm),
+    ).applyMatrix4(new THREE.Matrix4().fromArray(instance.transform));
+    box.union(partBox);
+  }
+  return box.isEmpty() ? null : box;
+}
+
+function fitDistance(size: THREE.Vector3, camera: THREE.PerspectiveCamera): number {
+  const radius = Math.hypot(size.x, size.y, size.z) / 2;
+  const halfVertical = THREE.MathUtils.degToRad(camera.fov) / 2;
+  const halfHorizontal = Math.atan(Math.tan(halfVertical) * camera.aspect);
+  return (radius / Math.sin(Math.min(halfVertical, halfHorizontal))) * 1.15;
+}
+
+function CameraController({ command, bounds }: { command: ViewCommand | null; bounds: THREE.Box3 | null }) {
+  const camera = useThree((state) => state.camera);
+  const controls = useThree((state) => state.controls) as OrbitControlsState | null;
+  const boundsRef = useRef(bounds);
+  boundsRef.current = bounds;
+
+  useEffect(() => {
+    if (!command || !controls) return;
+    const perspective = camera as THREE.PerspectiveCamera;
+    const target = controls.target.clone();
+    const direction = camera.position.clone().sub(target).normalize();
+
+    if (command.kind === "focus" && boundsRef.current) {
+      const box = boundsRef.current;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const distance = fitDistance(size, perspective);
+      if (direction.lengthSq() < 0.01 || Math.abs(direction.z) > 0.95) direction.set(0, -1, 0.8).normalize();
+      camera.up.set(0, 0, 1);
+      camera.position.copy(center).addScaledVector(direction, Math.max(distance, 0.2));
+      controls.target.copy(center);
+      perspective.near = Math.max(0.001, distance / 1000);
+      perspective.far = Math.max(5000, distance * 100);
+      perspective.updateProjectionMatrix();
+      camera.lookAt(center);
+    } else if (command.kind === "bed") {
+      camera.up.set(0, 0, 1);
+      camera.position.set(BED_CENTER_MM, -305, 245);
+      controls.target.set(BED_CENTER_MM, BED_CENTER_MM, 0);
+      perspective.near = 1;
+      perspective.far = 5000;
+      perspective.updateProjectionMatrix();
+      camera.lookAt(controls.target);
+    } else if (command.kind === "top" && boundsRef.current) {
+      const box = boundsRef.current;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const distance = fitDistance(size, perspective);
+      camera.up.set(0, 1, 0);
+      camera.position.copy(center).add(new THREE.Vector3(0, 0, Math.max(distance, 0.2)));
+      controls.target.copy(center);
+      perspective.near = Math.max(0.001, distance / 1000);
+      perspective.far = Math.max(5000, distance * 100);
+      perspective.updateProjectionMatrix();
+      camera.lookAt(center);
+    } else if (command.kind === "zoom") {
+      const distance = camera.position.distanceTo(controls.target);
+      const nextDistance = THREE.MathUtils.clamp(distance * (command.factor ?? 1), 0.1, 4000);
+      camera.position.copy(controls.target).addScaledVector(direction, nextDistance);
+      perspective.near = Math.max(0.001, nextDistance / 1000);
+      perspective.far = Math.max(5000, nextDistance * 100);
+      perspective.updateProjectionMatrix();
+      camera.lookAt(controls.target);
+    }
+    controls.update();
+  }, [camera, command, controls]);
+
+  return null;
+}
+
 export default function AssemblyViewer({
   assembly,
   enableControls = false,
@@ -45,9 +140,57 @@ export default function AssemblyViewer({
   selectedPartId,
   onSelectPart,
   onMovePart,
+  initialView = "bed",
+  showViewControls = false,
 }: AssemblyViewerProps) {
   const theme = useTheme();
   const dark = theme === "dark";
+  const [viewCommand, setViewCommand] = useState<ViewCommand | null>(null);
+  const [activeView, setActiveView] = useState<"focus" | "bed" | "top" | null>(null);
+  const commandSequence = useRef(0);
+  const lastAutoViewKey = useRef("");
+  const bounds = useMemo(
+    () => selectedBounds(assembly, selectedPartId),
+    [assembly, selectedPartId],
+  );
+  const partKey = assembly.parts.map((part) => part.id).join("|");
+  const autoViewKey = useMemo(() => {
+    if (!bounds) return partKey;
+    const size = bounds.getSize(new THREE.Vector3());
+    return `${partKey}:${size.x.toFixed(3)}:${size.y.toFixed(3)}:${size.z.toFixed(3)}`;
+  }, [bounds, partKey]);
+  const requestView = useCallback((kind: ViewKind, factor?: number) => {
+    commandSequence.current += 1;
+    setViewCommand({ kind, nonce: commandSequence.current, factor });
+    if (kind === "zoom") setActiveView(null);
+    else setActiveView(kind);
+  }, []);
+
+  useEffect(() => {
+    if (initialView !== "focus" || !autoViewKey || lastAutoViewKey.current === autoViewKey) return;
+    lastAutoViewKey.current = autoViewKey;
+    requestView("focus");
+  }, [autoViewKey, initialView, requestView]);
+
+  useEffect(() => {
+    if (!showViewControls) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      const key = event.key.toLowerCase();
+      if (key === "f") requestView("focus");
+      else if (key === "b") requestView("bed");
+      else if (key === "t") requestView("top");
+      else if (key === "+" || key === "=") requestView("zoom", 0.8);
+      else if (key === "-") requestView("zoom", 1.25);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [requestView, showViewControls]);
+
   const partById = useMemo(
     () => new Map(assembly.parts.map((part) => [part.id, part])),
     [assembly.parts],
@@ -85,18 +228,26 @@ export default function AssemblyViewer({
     return offsets;
   }, [assembly.instances, assembly.parts, exploded]);
 
+  const viewButtonClass = (active: boolean) =>
+    `kerf-mono h-7 rounded-kerf-sm border px-2 text-[10px] transition duration-[140ms] active:scale-[.95] active:duration-[90ms] ${
+      active
+        ? "border-kerf-accent bg-kerf-accent-soft text-kerf-accent"
+        : "border-kerf-line bg-kerf-card/90 text-kerf-muted hover:border-kerf-line-strong hover:bg-kerf-hover hover:text-kerf-fg"
+    }`;
+
   return (
-    <Canvas
-      dpr={[1, 2]}
-      camera={{ position: [BED_CENTER_MM, -305, 245], fov: 42, near: 1, far: 5000 }}
-      gl={{ antialias: true }}
-      style={{ width: "100%", height: "100%" }}
-      onCreated={({ camera }) => {
-        // IR 是 Z-up；three 默认 Y-up，必须显式设定相机 up
-        camera.up.set(0, 0, 1);
-        camera.lookAt(BED_CENTER_MM, BED_CENTER_MM, 0);
-      }}
-    >
+    <div className="relative h-full min-h-0 w-full">
+      <Canvas
+        dpr={[1, 2]}
+        camera={{ position: [BED_CENTER_MM, -305, 245], fov: 42, near: 1, far: 5000 }}
+        gl={{ antialias: true }}
+        style={{ width: "100%", height: "100%" }}
+        onCreated={({ camera }) => {
+          // IR 是 Z-up；three 默认 Y-up，必须显式设定相机 up
+          camera.up.set(0, 0, 1);
+          camera.lookAt(BED_CENTER_MM, BED_CENTER_MM, 0);
+        }}
+      >
       <color attach="background" args={[dark ? "#000000" : "#ffffff"]} />
       <ambientLight intensity={dark ? 0.7 : 0.85} />
       <directionalLight
@@ -109,6 +260,7 @@ export default function AssemblyViewer({
       />
 
       <PrintBed dark={dark} />
+      <CameraController command={viewCommand} bounds={bounds} />
 
       {assembly.instances.map((instance, index) => {
         const part = partById.get(instance.partId);
@@ -137,9 +289,69 @@ export default function AssemblyViewer({
       })}
 
       {enableControls && (
-        <OrbitControls makeDefault target={[BED_CENTER_MM, BED_CENTER_MM, 0]} enableDamping />
+        <OrbitControls
+          makeDefault
+          target={[BED_CENTER_MM, BED_CENTER_MM, 0]}
+          enableDamping
+          onStart={() => setActiveView(null)}
+        />
       )}
-    </Canvas>
+      </Canvas>
+      {showViewControls ? (
+        <div
+          className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-kerf-lg border border-kerf-line bg-kerf-card/90 p-1 shadow-lg shadow-black/20 backdrop-blur-md max-sm:bottom-20"
+          role="group"
+          aria-label="视角控制"
+        >
+          <button
+            type="button"
+            className={viewButtonClass(activeView === "focus")}
+            title="聚焦当前零件 (F)"
+            aria-pressed={activeView === "focus"}
+            onClick={() => requestView("focus")}
+          >
+            聚焦零件
+          </button>
+          <button
+            type="button"
+            className={viewButtonClass(activeView === "bed")}
+            title="显示整张热床 (B)"
+            aria-pressed={activeView === "bed"}
+            onClick={() => requestView("bed")}
+          >
+            热床
+          </button>
+          <button
+            type="button"
+            className={viewButtonClass(activeView === "top")}
+            title="顶视图 (T)"
+            aria-pressed={activeView === "top"}
+            onClick={() => requestView("top")}
+          >
+            顶视
+          </button>
+          <span className="mx-0.5 h-4 w-px bg-kerf-line" aria-hidden="true" />
+          <button
+            type="button"
+            className={viewButtonClass(false)}
+            title="缩小 (-)"
+            aria-label="缩小"
+            onClick={() => requestView("zoom", 1.25)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className={viewButtonClass(false)}
+            title="放大 (+)"
+            aria-label="放大"
+            onClick={() => requestView("zoom", 0.8)}
+          >
+            +
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

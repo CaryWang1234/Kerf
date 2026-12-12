@@ -1,16 +1,16 @@
-"""Build the shipped Kerf icon family from the saw geometry in gen.py.
+"""Build the shipped Kerf icon family from one saw-blade geometry.
 
 One source of truth: every vector and raster brand asset is emitted from the
 same numbers components/brand/KerfMark.tsx carries, so the desktop icon cannot
 drift from the in-page mark again.
 
-  kerf-mark{,-white}.svg            one-ink mark, for stamps and mono UI
-  kerf-mark-small{,-white}.svg      micro mark, the <=24px optical variant
-  kerf-app-icon{,-white}.svg        tile + colour mark
-  kerf-app-icon-small{,-white}.svg  tile + micro mark, tighter corner
-  kerf-logo{,-white}.svg            mark + wordmark
-  kerf-logo-icon{,-white}.svg       tile + wordmark
-  kerf-logo-stacked{,-white}.svg    tile over wordmark
+  kerf-mark{,-white}.svg            full-colour / white medallion
+  kerf-mark-small{,-white}.svg      two-tooth micro medallion
+  kerf-app-icon{,-white}.svg        medallion app icon
+  kerf-app-icon-small{,-white}.svg  micro medallion app icon
+  kerf-logo{,-white}.svg            medallion + wordmark
+  kerf-logo-icon{,-white}.svg       icon lockup, same composition as the logo
+  kerf-logo-stacked{,-white}.svg    medallion over wordmark
   assets/icon.svg, assets/kerf.png, assets/kerf.ico, app/icon.png
 
 Run:  python assets/logo/saw/build_family.py
@@ -36,6 +36,8 @@ ROOT = ASSETS.parent                 # repo
 TMP = Path(tempfile.mkdtemp(prefix="kerf-family-"))
 
 BLACK, WHITE, ACCENT = "#000000", "#FFFFFF", gen.ACCENT
+DISC_R = 120.0
+MARK_SCALE = 0.84
 
 # The wordmark is unchanged from the approved lockup, so read it straight out
 # of the shipped file. A hand-copied path literal silently corrupts itself when
@@ -47,73 +49,38 @@ WM_W, WM_H, WM_S = _vb[2], _vb[3], 1.12
 
 
 # ------------------------------------------------------------------ geometry
-def bbox_of(d: str) -> tuple[float, float, float, float]:
-    nums = [float(n) for n in re.findall(r"-?\d+\.?\d*", d)]
-    xs, ys = nums[0::2], nums[1::2]
-    return min(xs), min(ys), max(xs), max(ys)
+# Four-tooth blade fitted to 20..236 on the 256 grid. The medallion scales it
+# 0.84 so the yellow sun stays a true circular field rather than a tight crop.
+MAIN_BLADE = (
+    "M 20.00 140.38 L 217.36 68.55 L 236.00 96.15 L 233.93 114.09 "
+    "L 222.99 146.01 L 195.98 127.90 L 185.03 159.83 L 158.03 141.72 "
+    "L 147.08 173.64 L 120.07 155.53 L 109.13 187.45 L 82.12 169.35 "
+    "L 36.58 185.92 Z"
+)
 
-
-def circle_box(c) -> tuple[float, float, float, float]:
-    return c[0] - c[2], c[1] - c[2], c[0] + c[2], c[1] + c[2]
-
-
-def union(*boxes):
-    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
-            max(b[2] for b in boxes), max(b[3] for b in boxes))
-
-
-def vb(box, pad=4.0) -> str:
-    return "%.2f %.2f %.2f %.2f" % (box[0] - pad, box[1] - pad,
-                                     box[2] - box[0] + 2 * pad, box[3] - box[1] + 2 * pad)
-
-
-# the cube mark: sawn block + sun, kerf and front seam are transparent holes
-CUBE = dict(hole=gen.KERF_HOLE, seam=gen.FRONT, body=gen.CU[0], sun=gen.SUN2)
-CUBE_BOX = union(bbox_of(CUBE["body"]), circle_box(CUBE["sun"]))
-
-# the micro mark: 2 teeth, heavy band, big sun, no kerf holes
-MICRO_D = gen.blade((16.0, 220.0), (240.0, 46.0), (104, 38), 30, 2)
-MICRO_SUN = (184.0, 66.0, 56.0)
-MICRO = dict(hole=None, seam=None, body=MICRO_D, sun=MICRO_SUN)
-MICRO_BOX = union(bbox_of(MICRO_D), circle_box(MICRO_SUN))
+# <=24px: two deep teeth and a heavier spine survive a 16px frame.
+MICRO_BLADE = (
+    "M 20.00 137.40 L 214.77 66.51 L 236.00 96.24 L 234.17 119.80 "
+    "L 219.31 164.74 L 172.19 138.19 L 151.33 189.49 L 102.37 163.61 "
+    "L 38.06 187.02 Z"
+)
 
 
 # ------------------------------------------------------------------ builders
-def mark_svg(m, ink, sun_fill) -> str:
+def mark_svg(blade: str, disc_fill: str, blade_fill: str) -> str:
     """Inner markup for one mark on the 256 grid (no <svg> wrapper)."""
-    parts = []
-    if m["hole"]:
-        parts.append("<defs>\n"
-                     '  <mask id="kerf" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">\n'
-                     '    <rect width="256" height="256" fill="#fff"/>\n'
-                     '    <path fill="#000" d="%s"/>\n'
-                     '    <path fill="none" stroke="#000" stroke-width="%s" d="%s"/>\n'
-                     "  </mask>\n</defs>" % (m["hole"], gen.SEAM, m["seam"]))
-    parts.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="%s"/>'
-                 % (m["sun"][0], m["sun"][1], m["sun"][2], sun_fill))
-    mask = ' mask="url(#kerf)"' if m["hole"] else ""
-    parts.append('<path fill="%s"%s d="%s"/>' % (ink, mask, m["body"]))
-    return "\n".join(parts)
+    return (
+        '  <circle cx="128" cy="128" r="%.2f" fill="%s"/>\n'
+        '  <g transform="translate(128 128) scale(%.2f) translate(-128 -128)">\n'
+        '    <path fill="%s" d="%s"/>\n'
+        "  </g>"
+        % (DISC_R, disc_fill, MARK_SCALE, blade_fill, blade)
+    )
 
 
-def standalone(m, ink, sun_fill) -> str:
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="%s">\n'
-            "%s\n</svg>\n" % (vb(union(bbox_of(m["body"]), circle_box(m["sun"]))),
-                              mark_svg(m, ink, sun_fill)))
-
-
-def tile(m, tile_fill, mark_fill, sun_fill, rx, box_wh=(184.18, 195.0)) -> str:
-    """Rounded tile with the mark fitted to a centred content box."""
-    box = union(bbox_of(m["body"]), circle_box(m["sun"]))
-    w, h = box[2] - box[0], box[3] - box[1]
-    s = min(box_wh[0] / w, box_wh[1] / h)
-    dw, dh = w * s, h * s
-    x, y = (256 - dw) / 2, (256 - dh) / 2
-    inner = mark_svg(m, mark_fill, sun_fill).replace("\n", "\n    ")
+def standalone(blade: str, disc_fill: str, blade_fill: str) -> str:
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">\n'
-            '  <rect width="256" height="256" rx="%s" fill="%s"/>\n'
-            '  <svg x="%.2f" y="%.2f" width="%.2f" height="%.2f" viewBox="%s">\n    %s\n  </svg>\n'
-            "</svg>\n" % (rx, tile_fill, x, y, dw, dh, vb(box), inner))
+            "%s\n</svg>\n" % mark_svg(blade, disc_fill, blade_fill))
 
 
 def wordmark(x, y, ink) -> str:
@@ -125,37 +92,23 @@ def wm_w() -> float:
     return WM_W * WM_S
 
 
-def lockup_mark(m, ink, sun_fill) -> str:
-    """Bare mark + wordmark, mark column 160 tall."""
-    box = union(bbox_of(m["body"]), circle_box(m["sun"]))
-    mw = 160.0 * (box[2] - box[0]) / (box[3] - box[1])
-    gap = 32.0
-    total = mw + gap + wm_w()
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="%.2f" height="160" '
-            'viewBox="0 0 %.2f 160">\n'
-            '  <svg x="0" y="0" width="%.2f" height="160" viewBox="%s">\n    %s\n  </svg>\n%s\n</svg>\n'
-            % (total, total, mw, vb(box),
-               mark_svg(m, ink, sun_fill).replace("\n", "\n    "),
-               wordmark(mw + gap, 24, ink)))
-
-
-def lockup_tile(m, wm_ink) -> str:
-    """Black tile + colour mark, plus the wordmark in wm_ink."""
+def lockup(blade: str, disc_fill: str, blade_fill: str, wm_ink: str) -> str:
+    """Circular mark + wordmark, mark column 160 tall."""
     gap = 36.0
-    total = 160 + gap + wm_w()
-    inner = tile(m, BLACK, WHITE, ACCENT, 56).split("\n", 1)[1].rsplit("</svg>", 1)[0].rstrip()
+    total = 160.0 + gap + wm_w()
+    inner = mark_svg(blade, disc_fill, blade_fill).replace("\n", "\n    ")
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="%.2f" height="160" '
             'viewBox="0 0 %.2f 160">\n'
-            '  <svg x="0" y="0" width="160" height="160" viewBox="0 0 256 256">\n%s\n  </svg>\n%s\n</svg>\n'
+            '  <svg x="0" y="0" width="160" height="160" viewBox="0 0 256 256">\n    %s\n  </svg>\n%s\n</svg>\n'
             % (total, total, inner, wordmark(160 + gap, 24, wm_ink)))
 
 
-def lockup_stacked(m, wm_ink) -> str:
+def lockup_stacked(blade: str, disc_fill: str, blade_fill: str, wm_ink: str) -> str:
     total = wm_w()
-    inner = tile(m, BLACK, WHITE, ACCENT, 56).split("\n", 1)[1].rsplit("</svg>", 1)[0].rstrip()
+    inner = mark_svg(blade, disc_fill, blade_fill).replace("\n", "\n    ")
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="%.2f" height="304" '
             'viewBox="0 0 %.2f 304">\n'
-            '  <svg x="%.2f" y="0" width="160" height="160" viewBox="0 0 256 256">\n%s\n  </svg>\n%s\n</svg>\n'
+            '  <svg x="%.2f" y="0" width="160" height="160" viewBox="0 0 256 256">\n    %s\n  </svg>\n%s\n</svg>\n'
             % (total, total, (total - 160) / 2, inner, wordmark(0, 192, wm_ink)))
 
 
@@ -222,17 +175,14 @@ def verify_component() -> None:
         assert m, f"KerfMark.tsx lost its {name} constant"
         return m.group(1)
 
-    pairs = {"BODY": CUBE["body"], "KERF": CUBE["hole"], "SEAM": CUBE["seam"]}
-    bad = [n for n, want in pairs.items() if not same_shape(const(n), want)]
-    sun = re.search(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"', tsx)
-    assert sun, "KerfMark.tsx lost its sun circle"
-    if tuple(float(v) for v in sun.groups()) != (CUBE["sun"][0], CUBE["sun"][1], CUBE["sun"][2]):
-        bad.append("SUN")
-    # stroke width is not part of the path data, so compare it by hand -- a
-    # seam left at the old weight is exactly the silent drift this guards.
-    stroke = re.search(r'strokeWidth="([\d.]+)"', tsx)
-    if not stroke or float(stroke.group(1)) != gen.SEAM:
-        bad.append("SEAM width")
+    blade = const("BLADE")
+    bad = [] if same_shape(blade, MAIN_BLADE) else ["BLADE"]
+    disc = re.search(r'<circle cx="128" cy="128" r="([\d.]+)"', tsx)
+    if not disc or float(disc.group(1)) != DISC_R:
+        bad.append("DISC radius")
+    scale = re.search(r'scale\(([\d.]+)\)', tsx)
+    if not scale or float(scale.group(1)) != MARK_SCALE:
+        bad.append("MARK scale")
     if bad:
         raise SystemExit("KerfMark.tsx no longer matches the built family: " + ", ".join(bad))
     print("guard ok  KerfMark.tsx matches the built geometry")
@@ -243,22 +193,24 @@ verify_component()
 if os.environ.get("KERF_BRAND_CHECK"):       # guard only, write nothing
     raise SystemExit(0)
 
-save(LOGO / "kerf-app-icon.svg", tile(CUBE, BLACK, WHITE, ACCENT, 56))
-save(LOGO / "kerf-app-icon-white.svg", tile(CUBE, WHITE, BLACK, ACCENT, 56))
-save(LOGO / "kerf-app-icon-small.svg", tile(MICRO, BLACK, WHITE, ACCENT, 40, (224.0, 234.0)))
-save(LOGO / "kerf-app-icon-small-white.svg",
-     tile(MICRO, WHITE, BLACK, ACCENT, 40, (224.0, 234.0)))
-save(LOGO / "kerf-logo-icon.svg", lockup_tile(CUBE, BLACK))
-save(LOGO / "kerf-logo-icon-white.svg", lockup_tile(CUBE, WHITE))
-save(LOGO / "kerf-logo-stacked.svg", lockup_stacked(CUBE, BLACK))
-save(LOGO / "kerf-logo-stacked-white.svg", lockup_stacked(CUBE, WHITE))
+save(LOGO / "kerf-app-icon.svg", standalone(MAIN_BLADE, ACCENT, BLACK))
+save(LOGO / "kerf-app-icon-white.svg", standalone(MAIN_BLADE, WHITE, BLACK))
+save(LOGO / "kerf-app-icon-small.svg", standalone(MICRO_BLADE, ACCENT, BLACK))
+save(LOGO / "kerf-app-icon-small-white.svg", standalone(MICRO_BLADE, WHITE, BLACK))
+save(LOGO / "kerf-logo-icon.svg", lockup(MAIN_BLADE, ACCENT, BLACK, BLACK))
+save(LOGO / "kerf-logo-icon-white.svg", lockup(MAIN_BLADE, WHITE, BLACK, WHITE))
+save(LOGO / "kerf-logo-stacked.svg", lockup_stacked(MAIN_BLADE, ACCENT, BLACK, BLACK))
+save(LOGO / "kerf-logo-stacked-white.svg", lockup_stacked(MAIN_BLADE, WHITE, BLACK, WHITE))
 
-for suffix, ink in {"": BLACK, "-white": WHITE}.items():
-    save(LOGO / f"kerf-mark{suffix}.svg", standalone(CUBE, ink, ink))
-    save(LOGO / f"kerf-mark-small{suffix}.svg", standalone(MICRO, ink, ink))
-    save(LOGO / f"kerf-logo{suffix}.svg", lockup_mark(CUBE, ink, ink))
+for suffix, disc_fill, wm_ink in (
+    ("", ACCENT, BLACK),
+    ("-white", WHITE, WHITE),
+):
+    save(LOGO / f"kerf-mark{suffix}.svg", standalone(MAIN_BLADE, disc_fill, BLACK))
+    save(LOGO / f"kerf-mark-small{suffix}.svg", standalone(MICRO_BLADE, disc_fill, BLACK))
+    save(LOGO / f"kerf-logo{suffix}.svg", lockup(MAIN_BLADE, disc_fill, BLACK, wm_ink))
 
-save(ASSETS / "icon.svg", tile(CUBE, BLACK, WHITE, ACCENT, 56))
+save(ASSETS / "icon.svg", standalone(MAIN_BLADE, ACCENT, BLACK))
 
 
 # ------------------------------------------------------------------ rasters
@@ -284,10 +236,11 @@ def raster(svg_text: str, px: int) -> Image.Image:
     img = Image.open(out).convert("RGBA")
     if img.size != (px, px):
         img = img.resize((px, px), Image.LANCZOS)
-    # the tile must fill the frame -- a crop would leave a corner-sized bbox
+    # the icon must fill the frame -- a crop would leave a corner-sized bbox.
+    # The circular badge loses a pixel to antialiasing at 16px, hence 0.84.
     box = img.getchannel("A").point(lambda v: 255 if v > 128 else 0).getbbox()
     span_w, span_h = (box[2] - box[0]) / px, (box[3] - box[1]) / px
-    if min(span_w, span_h) < 0.9:
+    if min(span_w, span_h) < 0.84:
         raise SystemExit(f"raster({px}) fills only {span_w:.2f}x{span_h:.2f} of the frame")
     return img
 
@@ -317,19 +270,23 @@ def write_ico(path: Path, frames: list[tuple[int, Image.Image]]) -> None:
     path.write_bytes(header + b"".join(entries) + b"".join(blobs))
 
 
-COLOUR_TILE = tile(CUBE, BLACK, WHITE, ACCENT, 56)
-MICRO_TILE = tile(MICRO, BLACK, WHITE, ACCENT, 40, (224.0, 234.0))
+COLOUR_ICON = standalone(MAIN_BLADE, ACCENT, BLACK)
+MICRO_ICON = standalone(MICRO_BLADE, ACCENT, BLACK)
 
 frames = []
 for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
-    src = MICRO_TILE if size <= 24 else COLOUR_TILE
-    frames.append((size, raster(src, size)))
+    src = MICRO_ICON if size <= 24 else COLOUR_ICON
+    frame = raster(src, size)
+    frames.append((size, frame))
+    frame.save(LOGO / f"kerf-app-icon-{size}.png")
     print("frame", size)
 
 write_ico(ASSETS / "kerf.ico", frames)
 print("wrote assets/kerf.ico", [f[0] for f in frames],
       (ASSETS / "kerf.ico").stat().st_size, "bytes")
-raster(COLOUR_TILE, 1024).save(ASSETS / "kerf.png")
+raster(COLOUR_ICON, 512).save(LOGO / "kerf-app-icon-512.png")
+raster(COLOUR_ICON, 1024).save(ASSETS / "kerf.png")
+raster(COLOUR_ICON, 1024).save(LOGO / "kerf-app-icon-1024.png")
 print("wrote assets/kerf.png 1024")
-raster(COLOUR_TILE, 512).save(ROOT / "app" / "icon.png")
+raster(COLOUR_ICON, 512).save(ROOT / "app" / "icon.png")
 print("wrote app/icon.png 512")

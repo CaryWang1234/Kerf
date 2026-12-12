@@ -295,6 +295,8 @@ export default function PreviewPage() {
             <AssemblyViewer
               assembly={assembly}
               enableControls
+              initialView="focus"
+              showViewControls
               selectedPartId={selectedPartId ?? assembly.parts[0]?.id ?? null}
               onSelectPart={setSelectedPartId}
               onMovePart={movePart}

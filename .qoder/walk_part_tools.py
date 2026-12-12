@@ -1,7 +1,8 @@
 # /// script
 # Kerf 跨页零件状态 + 缩放工具走查
 # verify: app/dev/preview/page.tsx,app/dev/model/page.tsx,components/parts/PartTools.tsx,
-#         components/shell/DevShell.tsx,lib/importers/common.ts,lib/importers/index.ts,lib/importers/stl.ts
+#         components/shell/DevShell.tsx,components/viewport/AssemblyViewer.tsx,
+#         lib/importers/common.ts,lib/importers/index.ts,lib/importers/stl.ts
 #
 # 这轮修的两个病都是"看起来正常、切个页面就露馅"，只有真浏览器能证：
 # ① 导入件缩放后，页面上的 BBOX 文案与体积必须按系数/立方变化（不是只有 store 变了）；
@@ -14,6 +15,9 @@
 #    关掉开关后原始面数原样保留且不留记录——之前只有 console.warn，界面上看不出来。
 # ⑥ 全程走客户端路由（点左栏），因为 store 是模块级单例，硬刷新本来就会清空——
 #    用 page.goto 测这条会测到一个假失败。
+# ⑦ 导入后自动聚焦小零件；热床/聚焦/顶视/缩放必须真实改变 WebGL 画面，
+#    不能只把按钮的 active 样式做出来。截图只取 canvas，排除覆盖层变化；
+#    用像素均值差而不是 PNG 字节，避免同一画面因编码差异造成假绿。
 #
 # 跑法：python .qoder/walk_part_tools.py
 # ///
@@ -240,12 +244,18 @@ def main() -> int:
         wait_http(f"{base}/dev/preview", 240)
 
         from playwright.sync_api import sync_playwright
+        from PIL import Image, ImageChops, ImageStat
 
         with sync_playwright() as p:
             browser = p.chromium.launch(channel="msedge", headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page_errors: list[str] = []
             page.on("pageerror", lambda e: page_errors.append(str(e)))
+
+            def canvas_changed(before: Path, after: Path) -> bool:
+                with Image.open(before) as left, Image.open(after) as right:
+                    diff = ImageChops.difference(left.convert("RGB"), right.convert("RGB"))
+                    return max(ImageStat.Stat(diff).mean) > 1.0
 
             page.goto(f"{base}/dev/preview", wait_until="networkidle", timeout=120_000)
             page.set_input_files("input[type=file]", str(SAMPLE))
@@ -257,6 +267,47 @@ def main() -> int:
             check("底已在 Z=0 的件不谎报「垫过底」（无处理记录）",
                   page.locator("text=处理记录").count() == 0)
             check("10mm 立方的 BOTTOM 状态为 0.0 MM", bottom_of(page) == "0.0", bottom_of(page))
+
+            # --- 视角：自动聚焦 + 热床/顶视/缩放 ---
+            page.wait_for_timeout(700)
+            canvas = page.locator("canvas")
+            initial_path = shot_dir / "viewport_initial_focus.png"
+            canvas.screenshot(path=str(initial_path))
+            check("视口提供视角控制", page.get_by_role("group", name="视角控制").is_visible())
+            check("导入后自动聚焦当前零件",
+                  page.get_by_role("button", name="聚焦零件", exact=True).get_attribute("aria-pressed") == "true")
+
+            bed_path = shot_dir / "viewport_bed.png"
+            page.get_by_role("button", name="热床", exact=True).click()
+            page.wait_for_timeout(700)
+            canvas.screenshot(path=str(bed_path))
+            check("热床视角真实改变画面", canvas_changed(initial_path, bed_path))
+            check("热床按钮成为当前视角",
+                  page.get_by_role("button", name="热床", exact=True).get_attribute("aria-pressed") == "true")
+
+            focus_path = shot_dir / "viewport_focus.png"
+            page.get_by_role("button", name="聚焦零件", exact=True).click()
+            page.wait_for_timeout(700)
+            canvas.screenshot(path=str(focus_path))
+            check("聚焦零件真实改变画面", canvas_changed(bed_path, focus_path))
+
+            top_path = shot_dir / "viewport_top.png"
+            page.get_by_role("button", name="顶视", exact=True).click()
+            page.wait_for_timeout(700)
+            canvas.screenshot(path=str(top_path))
+            check("顶视真实改变画面", canvas_changed(focus_path, top_path))
+
+            zoom_path = shot_dir / "viewport_zoom.png"
+            page.get_by_role("button", name="放大", exact=True).click()
+            page.wait_for_timeout(700)
+            canvas.screenshot(path=str(zoom_path))
+            check("缩放真实改变画面", canvas_changed(top_path, zoom_path))
+
+            keyboard_path = shot_dir / "viewport_keyboard_bed.png"
+            page.keyboard.press("b")
+            page.wait_for_timeout(700)
+            canvas.screenshot(path=str(keyboard_path))
+            check("快捷键 B 恢复热床视角", canvas_changed(zoom_path, keyboard_path))
 
             # --- B：缩放工具 ---
             page.locator("details > summary", has_text="零件").click()
@@ -456,6 +507,10 @@ def main() -> int:
             page.wait_for_timeout(300)
             page.locator("button", has_text="居中热床").click()
             page.wait_for_timeout(300)
+            # 床面拖拽要走整床视角：自动聚焦跟随零件尺寸，但不会跟随每次平移，
+            # 否则用户拖一下就被相机拉回去。这里先显式恢复热床再取画布中心。
+            page.get_by_role("button", name="热床", exact=True).click()
+            page.wait_for_timeout(500)
             canvas = page.locator("canvas").bounding_box()
             cx, cy = canvas["x"] + canvas["width"] / 2, canvas["y"] + canvas["height"] / 2
             page.mouse.move(cx, cy)
